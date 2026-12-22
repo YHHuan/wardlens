@@ -81,7 +81,7 @@ def main(argv: list[str] | None = None) -> None:
             return
         try:
             session.lock_screen()
-            opened = open_browser(server.url)
+            opened = open_browser(server.reopen_url())
         except Exception:
             opened = False
         status.set("已開啟瀏覽器；可將此視窗最小化。" if opened else "未能開啟瀏覽器，可重試或使用桌面備援。")

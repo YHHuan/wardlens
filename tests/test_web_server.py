@@ -103,6 +103,14 @@ def raw_request(server, *, method="POST", path="/api/draft", extra_headers=(), b
         connection.close()
 
 
+def test_reopening_workspace_invalidates_old_tab(running):
+    server, _ = running
+    previous = server.token
+    assert urlsplit(server.reopen_url()).fragment != previous
+    assert request(server, headers={"X-WardLens-Token":previous})[0] == 401
+    assert request(server)[0] == 200
+
+
 def test_lifecycle_is_loopback_only_and_closes_controller_once(running):
     server, controller = running
     assert server.start() is server

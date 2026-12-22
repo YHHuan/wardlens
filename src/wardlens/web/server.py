@@ -367,6 +367,11 @@ class LocalWebServer:
     def url(self) -> str:
         return f"{self.origin}/#{self.token}"
 
+    def reopen_url(self) -> str:
+        """Invalidate prior tabs before opening a new local browser window."""
+        self.token = secrets.token_urlsafe(32)
+        return self.url
+
     @property
     def closed(self) -> bool:
         return self._closed.is_set()

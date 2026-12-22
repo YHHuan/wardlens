@@ -139,7 +139,7 @@
     board.feed = node("div", null, "sh-feed");
     board.list = node("section");
     board.list.append(progress, board.alerts, board.feed);
-    board.footer = node("p", "單次快照，不會自動追蹤新結果。待辦提醒只在本工作台顯示。", "sh-footer");
+    board.footer = node("p", "單次快照，不會自動追蹤新結果。待辦只在本工作台顯示。閒置約一小時會結束並清除待辦。", "sh-footer");
     root.append(banner, composer, board.list, board.footer);
 
     function update() {
@@ -429,7 +429,7 @@
         board.cards.set(job.id, card);
       }
       if (board.feed.children[index] !== card.root) board.feed.insertBefore(card.root, board.feed.children[index] || null);
-      const signature = JSON.stringify([job.status, job.urgent, job.summary]);
+      const signature = JSON.stringify([p.case_no, job.status, job.urgent, job.summary]);
       if (card.signature !== signature) {
         drawSummary(card, board, job, p);
         card.signature = signature;
@@ -485,7 +485,18 @@
     const roster = state.patients || [];
     const signature = JSON.stringify([state.logged_in, state.demo,
       roster.map(p => [p.id, p.ward, p.bed, p.histno, p.name, p.case_no])]);
-    if (app && app.signature !== signature) window.clearShift();
+    if (app && app.signature !== signature) {
+      // Background verification may fill a blank encounter while the user is
+      // typing a follow-up. Preserve the form only for that exact transition.
+      const resolved = JSON.stringify([state.logged_in, state.demo,
+        app.roster.map((p,i) => [p.id, p.ward, p.bed, p.histno, p.name, p.case_no || roster[i]?.case_no])]);
+      if (resolved !== signature) window.clearShift();
+      else {
+        app.signature = signature;
+        app.roster = roster;
+        renderSelection(app);
+      }
+    }
     if (!app) {
       app = newBoard(root);
       app.signature = signature;

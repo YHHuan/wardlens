@@ -64,7 +64,7 @@ def main(argv: list[str] | None = None) -> None:
         root.destroy()
 
     def desktop() -> None:
-        if session.busy:
+        if session.busy or session.shift.working:
             messagebox.showinfo("工作進行中", "請先完成或停止目前工作，再切換桌面備援。", parent=root)
             return
         try:
@@ -80,6 +80,7 @@ def main(argv: list[str] | None = None) -> None:
             status.set("工作台已結束，請關閉後重新啟動 WardLens。")
             return
         try:
+            session.lock_screen()
             opened = open_browser(server.url)
         except Exception:
             opened = False
@@ -98,7 +99,7 @@ def main(argv: list[str] | None = None) -> None:
     ttk.Button(actions, text="結束", command=stop).pack(side=tk.RIGHT)
     root.protocol("WM_DELETE_WINDOW", stop)
     try:
-        server = LocalWebServer(session).start()
+        server = LocalWebServer(session, idle_timeout=3600).start()
     except Exception:
         status.set("本機服務無法啟動；請使用桌面備援。")
     else:

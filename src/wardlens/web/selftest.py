@@ -69,7 +69,7 @@ def run_web_self_test() -> None:
             raise AssertionError("Synthetic job timeout")
 
         try:
-            for path in ("/", "/assets/app.css", "/assets/app.js", "/assets/markdown.js"):
+            for path in ("/", "/assets/shift.css", "/assets/shift.js", "/assets/app.css", "/assets/app.js", "/assets/markdown.js"):
                 response = http.get(server.origin + path, timeout=10)
                 assert response.ok and response.content
                 assert response.headers["Cache-Control"] == "no-store"
@@ -84,6 +84,15 @@ def run_web_self_test() -> None:
             action("search", {"doctor_id": "", "ward": "", "histnos": ""})
             value = wait()
             assert len(value["patients"]) == 18
+            action("shift_enqueue", {"epoch":value["epoch"], "patient_ids":[row["id"] for row in value["patients"][:3]], "urgent":False})
+            deadline = time.monotonic() + 10
+            while (value := state())["shift"]["working"]:
+                assert time.monotonic() < deadline
+                time.sleep(0.02)
+            cards = value["shift"]["jobs"]
+            assert len(cards) == 3 and all(card["summary"].get("metrics") for card in cards)
+            assert action("shift_report", {})["report"]["jobs"]["reads"] == 3
+            assert client.calls == 0
             action("select", {"epoch": value["epoch"], "patient_id": value["patients"][0]["id"]})
             value = state()
             action("load", {"epoch": value["epoch"], "months": 3})

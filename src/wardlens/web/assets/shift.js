@@ -195,7 +195,7 @@
     const head = node("div", null, "sh-tools");
     head.append(node("h2", title), button("關閉", () => dialog.close(), "quiet"));
     const help = urgent
-      ? "若有立即危險，先依院內流程叫支援。急查只整理近期重點，請核對資料時間。"
+      ? "急查會停止單床長期載入，保留已讀部分。若有立即危險，先依院內流程叫支援。急查只整理近期重點，請核對資料時間。"
       : "請核對病房、床號、病歷末碼與住院序號。";
     const filter = input("搜尋本次名單", "搜尋病房、床號、姓名或病歷號", 100);
     const choices = node("div", null, "sh-choices");
@@ -393,7 +393,7 @@
     if (pending(job)) {
       buttons.append(button("取消此床", () => card.request("shift_cancel"), "quiet danger-text"));
     } else {
-      if (showing && !data.historical) {
+      if (showing && !data.historical && job.status !== "cancelled") {
         buttons.append(button("開啟查房", async () => {
           if (await card.request("shift_open")) board.bridge.tab("rounding");
         }, "sh-tint"));
@@ -482,7 +482,7 @@
   window.renderShift = function (state, bridge) {
     const root = document.getElementById("shiftRoot");
     if (!root) return;
-    const roster = state.logged_in ? state.patients || [] : [];
+    const roster = state.patients || [];
     const signature = JSON.stringify([state.logged_in, state.demo,
       roster.map(p => [p.id, p.ward, p.bed, p.histno, p.name, p.case_no])]);
     if (app && app.signature !== signature) window.clearShift();
@@ -518,7 +518,7 @@
     app.bridge = bridge;
     app.jobs = state.shift?.jobs || [];
     app.working = Boolean(state.shift?.working);
-    app.cache.hidden = !state.settings?.shift_cache;
+    app.cache.hidden = state.demo || !state.settings?.shift_cache;
     renderCards(app);
   };
 })();

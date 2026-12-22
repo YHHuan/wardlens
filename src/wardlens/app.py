@@ -216,7 +216,7 @@ class WardLensApp:
         ttk.Combobox(
             window_row,
             textvariable=self.lookback_var,
-            values=(1, 3, 6, 12),
+            values=(1, 3, 6, 12, 24),
             state="readonly",
             width=5,
         ).pack(side=tk.LEFT, padx=5)

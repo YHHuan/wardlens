@@ -267,6 +267,7 @@ async function browserHarness(handleAction) {
     removeAttribute(key) { delete this.attributes[key]; }
     addEventListener(name, handler) { (this.listeners[name] ||= []).push(handler); }
     insertBefore(node, reference) { this.children.splice(Math.max(0, this.children.indexOf(reference)), 0, node); }
+    querySelectorAll() { return []; }
     showModal() { this.open = true; }
     close() { this.open = false; }
     async dispatch(name) { for (const handler of this.listeners[name] || []) await handler({preventDefault() {}}); }
@@ -286,9 +287,9 @@ async function browserHarness(handleAction) {
     node.checked = /\bchecked\b/.test(match[2]);
   }
   const draft = profile => ({revision: 1, data: "existing data", question: "", workflow: "rounding", profile, privacy: {automatic: true, replacement_count: 2, residual_count: 0}});
-  const server = {epoch: 4, version: "test", busy: false, logged_in: true, demo: true, selected_id: "patient-1", selected: {name: "Synthetic", age: "40"}, patients: [], list_status: "", status: "Ready", snapshot_age_minutes: 0, profiles: [{key: "fast", label: "Fast", model: "synthetic", reasoning_effort: "low"}, {key: "emergency_fast", label: "Emergency", model: "synthetic", reasoning_effort: "low"}], drafts: {rounding: draft("fast"), emergency: draft("emergency_fast")}, answers: {rounding: {status: "idle", text: ""}, emergency: {status: "idle", text: ""}}, settings: {lab_lookback_months: 12}, overview: null};
+  const server = {shift:{jobs:[],working:false},epoch: 4, version: "test", busy: false, logged_in: true, demo: true, selected_id: "patient-1", selected: {name: "Synthetic", age: "40"}, patients: [], list_status: "", status: "Ready", snapshot_age_minutes: 0, profiles: [{key: "fast", label: "Fast", model: "synthetic", reasoning_effort: "low"}, {key: "emergency_fast", label: "Emergency", model: "synthetic", reasoning_effort: "low"}], drafts: {rounding: draft("fast"), emergency: draft("emergency_fast")}, answers: {rounding: {status: "idle", text: ""}, emergency: {status: "idle", text: ""}}, settings: {lab_lookback_months: 12}, overview: null};
   const context = {
-    document: doc, window: {WardLensMarkdown: markdown, addEventListener() {}, confirm: () => true}, location: {hash: "#synthetic-local-token", pathname: "/"}, history: {replaceState() {}}, navigator: {}, AbortController,
+    document: doc, window: {WardLensMarkdown: markdown, renderShift() {}, addEventListener() {}, confirm: () => true}, location: {hash: "#synthetic-local-token", pathname: "/"}, history: {replaceState() {}}, navigator: {}, AbortController,
     setTimeout(fn, delay) { const id = ++timerSequence; timers.set(id, {fn, delay}); return id; }, clearTimeout(id) { timers.delete(id); },
     async fetch(url, options) {
       const body = options.body ? JSON.parse(options.body) : null; requests.push({url, body});

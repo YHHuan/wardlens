@@ -14,7 +14,7 @@
 |---|---|---|
 | PHI sent to cloud | cloud off by default; deterministic redaction; residual scan; exact preview; hash equality; per-request confirmation | narrative can contain indirect identifiers or rare-disease combinations |
 | Key extracted from EXE | no embedded key/password; OS credential vault | compromised Windows account can access the vault |
-| Long key copied or mistyped | OAuth PKCE browser login; one-time loopback code; paste-once fallback; key stored in WinCred, never returned in the browser state DTO | clearing an input does not clear the system clipboard; compromised browser/account/Windows session remains able to obtain or use keys |
+| Long key copied or mistyped | OAuth PKCE browser login; one-time loopback code; paste-once fallback; new web keys in memory by default, WinCred opt-in, never returned in the browser state DTO | clearing an input does not clear the system clipboard; compromised browser/account/Windows session remains able to obtain or use keys |
 | EMR password left on disk | session-only variable; UI clears password field; no credential log | process-memory compromise remains possible |
 | Website or another process invokes the local API | bind only to 127.0.0.1; random in-memory token in an API header; exact Host; POST requires exact Origin; no CORS or query/cookie authentication | same-user malware, a compromised browser or an extension with access can still steal the token or read displayed data |
 | Local page leaks token or clinical data | fragment removed immediately; no clinical browser storage/service worker/CDN; CSP; no-referrer; no-store; Edge InPrivate preferred; logout clears clinical state | browser/extension/clipboard/OS traces are not eliminated; a fallback default browser may not be private; closing only a tab does not end the service |
@@ -45,7 +45,7 @@ The main browser UI uses the existing Requests EMR adapter and does not require 
 - no WardLens-generated PyInstaller executable or startup-time PowerShell/pip/download step;
 - no automatic driver download during a probe, stealth automation or protection bypass;
 - no automatic order placement or note submission;
-- no persistent clinical cache;
+- no automatic persistent clinical cache or mobile endpoint. Optional Windows DPAPI snapshots are readable by the same OS identity. Keep disabled on shared accounts. PIN lock hides the browser session but does not isolate Windows users. See [shift pilot](SHIFT_PILOT.md).
 - no background all-patient longitudinal crawl;
 - no silent provider fallback.
 

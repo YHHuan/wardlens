@@ -59,6 +59,13 @@ class FakeHospital(requests.Session):
             html = roster(*self.patients)
         elif action == "findEmr":
             html = self.context_header
+        elif action == "findVts":
+            html = "<table><tr><th>日期</th><th>體重 kg</th></tr><tr><td>2026/12/01</td><td>65</td></tr></table>"
+        elif action == "findTrt":
+            if "caseno" in query:
+                html = "<table><tr><th>治療處置</th></tr><tr><td>PICC</td></tr></table>"
+            else:
+                html = '<a href="?action=findTrt&histno=90000123&caseno=CASE0001&admdt=20261201&psect=TEST">Synthetic</a>'
         elif action == "findPba":
             html = "<table><tr><td>synthetic profile</td></tr></table>"
         elif action == "findPbv":
@@ -290,3 +297,17 @@ def test_staff_name_never_used_as_patient_name():
     html = roster(PATIENT).replace("<th>姓名</th>", "<th>主治醫師姓名</th>")
     p = PatientListParser().parse(html, "https://web9.vghtpe.gov.tw/list").patients[0]
     assert p.name == ""
+
+
+def test_shift_observed_extra_lab_panels_weight_and_treatment(adapter):
+    adapter.session.context_header += """<select name=resdtype>
+        <option value=DCHM>一般生化</option><option value=DURIN>尿液</option></select>"""
+    snapshot = adapter.fetch_shift(PATIENT)
+    assert snapshot.records_of("lab_dchm") and snapshot.records_of("lab_durin")
+    assert "PICC" in snapshot.records_of("treatment")[0].content
+    assert "65" in snapshot.records_of("weight")[0].content
+    assert adapter.field_counts["weight_read"] == adapter.field_counts["treatment_read"] == 1
+    assert not snapshot.records_of("weight")[0].observed_at
+    query = next(q for a, q in adapter.session.calls if a == "findVts")
+    assert query["pbvtype"] == ["HWS"] and query["caseno"] == [PATIENT.case_no]
+    assert snapshot.coverage["requests"] <= 21

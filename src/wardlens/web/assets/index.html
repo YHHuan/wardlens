@@ -63,13 +63,18 @@
         </details>
         <form id="search-form" class="patient-search" autocomplete="off">
           <h2>病人清單</h2>
-          <select id="doctor-role" aria-label="燈號角色" data-idle><option value="resident">住院醫師燈號</option><option value="attending">主治醫師燈號</option></select>
-          <div class="two-fields"><label>醫師燈號<input id="doctor-id" autocomplete="off" data-idle></label><label>病房<input id="ward" autocomplete="off" data-idle></label></div>
-          <details class="compact"><summary>記住清單偏好</summary>
-            <p>兩種燈號都查院內醫師欄，請核對名單。只儲存角色、燈號與病房，不存帳密或病歷號。</p>
+          <div class="search-switch">
+            <select id="search-by" aria-label="查詢方式" data-idle>
+              <option value="doctor">醫師燈號</option><option value="ward">病房</option><option value="chart">病歷號</option>
+            </select>
+            <input id="doctor-id" aria-label="醫師燈號" placeholder="四位數燈號" autocomplete="off" data-idle>
+            <input id="ward" aria-label="病房" placeholder="病房代號" autocomplete="off" data-idle hidden>
+            <textarea id="histnos" aria-label="病歷號" rows="2" placeholder="用空格或逗號分隔" autocomplete="off" data-idle hidden></textarea>
+          </div>
+          <details class="compact"><summary>記住查詢偏好</summary>
+            <p>只儲存燈號和病房，病歷號不儲存。</p>
             <button id="save-defaults" type="button">記住目前欄位</button><button id="forget-defaults" type="button">清除</button>
           </details>
-          <details class="compact"><summary>以病歷號查詢</summary><label class="sr-only" for="histnos">病歷號，以逗號或空白分隔</label><textarea id="histnos" rows="2" placeholder="以逗號或空白分隔" autocomplete="off" data-idle></textarea></details>
           <button id="search-button" type="submit" class="full-width" data-idle>載入病人清單</button>
         </form>
         <p class="list-status" id="list-status">尚未載入清單</p>
@@ -82,6 +87,15 @@
         <div class="patient-heading" id="patient-heading">
           <div><p class="eyebrow">目前病人</p><h1 id="selected-patient">選取病人，開始整理</h1><p id="snapshot" class="muted">只在選取後載入資料</p></div>
           <div class="load-controls"><label>回溯<select id="lookback" data-idle><option value="1">1 個月</option><option value="3">3 個月</option><option value="6">6 個月</option><option value="12" selected>1 年</option><option value="24">2 年</option></select></label><button id="load-patient" class="primary" type="button" data-idle>載入 / 更新資料</button><button id="cancel-load" class="quiet danger-text" type="button" hidden>停止載入</button></div>
+        </div>
+        <div id="patient-tools" hidden>
+          <button id="pin-current" type="button" data-idle>☆ 釘選病人</button>
+          <details id="patient-notebook">
+            <summary id="note-summary">本班筆記</summary>
+            <textarea id="patient-note" maxlength="12000" rows="4" placeholder="交班重點、看完 AI 後要記下的事…" aria-label="本班筆記" spellcheck="false" autocomplete="off" data-idle></textarea>
+            <div class="button-row"><button id="save-note" type="button" class="primary" data-idle>儲存筆記</button><span id="note-status" role="status"></span></div>
+            <small>只留在本班記憶體，不送 AI。重查時僅在病歷、住院與床位都相符時帶回。登出後清除。</small>
+          </details>
         </div>
         <p id="scope-note" class="muted" hidden></p>
         <p id="load-progress" class="load-progress" role="status" hidden></p>
@@ -112,13 +126,14 @@
           <div class="section-heading"><div><h2>OpenRouter 與資料傳送</h2><p class="muted">共用 Windows 帳戶請勿永久儲存個人金鑰。</p></div><span id="key-state" class="connection-label">尚未設定</span></div>
           <details class="section-details" id="private-options">
             <summary>製作個人版 ZIP · 換電腦只輸入通關片語</summary>
-            <p>在可信任的個人電腦登出 Demo 或院內系統後製作。整包只供自己使用，請勿公開。忘記片語需用原 Key 重新製作。</p>
-            <form id="private-create" autocomplete="off">
+            <p>僅在可信任的個人電腦製作。只封裝官方程式和加密 Key，不包含病人、設定或其他檔案。整包只供自己使用，請勿公開。忘記片語需用原 Key 重新製作。</p>
+            <form id="private-create" autocomplete="off" novalidate>
               <label>OpenRouter API key<input id="private-key" type="password" maxlength="512" required autocomplete="new-password"></label>
               <label>獨立通關片語 · 至少 14 字，請勿使用院內密碼或本班 PIN<input id="private-new" type="password" maxlength="256" required autocomplete="new-password"></label>
               <label>再輸入一次通關片語<input id="private-repeat" type="password" maxlength="256" required autocomplete="new-password"></label>
               <button class="primary" id="private-build" type="submit" data-idle>離線建立個人版 ZIP</button>
-              <p id="private-result" role="status"></p>
+              <p id="private-result" aria-live="polite" role="status"></p>
+              <button id="private-download" type="button" data-idle hidden>下載個人版 ZIP</button>
             </form>
           </details>
           <p id="personal-hint" hidden>個人版只保留本班連線。「移除 Key」只中斷本班，原 ZIP 與資料夾仍含加密金鑰。</p>
@@ -132,6 +147,16 @@
             <label class="check"><input id="developer-mode" type="checkbox" data-idle>啟用開發者模式（模型與 prompt）</label>
             <button type="submit" data-idle>儲存設定</button>
           </form>
+          <section class="brief-section">
+            <div class="section-heading"><h2>選擇常用模型</h2><button type="button" id="refresh-zdr" data-idle>載入 OpenRouter ZDR 目錄</button></div>
+            <p id="zdr-status" class="muted" role="status">目前顯示內建選項。可直接連線取得最新目錄，不會附上病歷。送出時仍會驗證路由。</p>
+            <div class="model-picker">
+              <label>套用到<select id="model-profile" data-idle></select></label>
+              <label>系列<select id="model-family" data-idle><option value="all">全部系列</option><option value="openai/gpt">GPT</option><option value="anthropic/claude">Claude</option><option value="google/gemini">Gemini</option></select></label>
+              <label>模型<select id="model-choice" data-idle></select></label>
+              <button type="button" id="save-model" data-idle class="primary">套用模型</button>
+            </div>
+          </section>
           <section class="model-section"><div class="section-heading"><div><h2>模型與 Prompt</h2><p class="muted">Fast 用於第一輪整理；複雜問題可選較慢的複核模式。</p></div><button id="developer-open" type="button" data-idle>開啟編輯器</button></div><div id="profile-summary"></div></section>
           <section id="developer-editor" class="developer-editor" hidden>
             <div class="button-row"><button id="models-zdr" type="button" data-idle>刷新 ZDR 模型目錄</button><button id="models-all" type="button" class="quiet" data-idle>刷新全部模型</button><span id="catalog-status" class="muted"></span></div>
@@ -146,9 +171,9 @@
         <section id="tab-browser" class="tab-panel" hidden>
           <section class="brief-section">
           <h2>本班驗收 · 免終端機</h2>
-          <p>先以 Demo 練習。院內請用授權測試名單，分別查兩種燈號，再用同一份名單測試下列項目。</p>
+          <p>先以 Demo 練習。院內請用授權測試名單，分開查燈號、病房和病歷號，再用同一份名單測試下列項目。</p>
           <ol><li>核對病房、床號與住院，勾選 1–3 床整理。</li><li>插入急查，核對時間與缺漏。再選同床測試重用。</li><li>加入待辦，暫離鎖定再解鎖。點開單床核對原文，視需要選 2 年。</li></ol>
-          <p>報告只含版本、旗標和數量，不含病人欄位或文字。重新搜尋會清空卡片、待辦與該批統計。</p>
+          <p>報告只含版本、旗標和數量，不含病人欄位或文字。本班保留各查詢類型和讀取失敗統計。重新查詢會清空卡片、待辦與該批來源統計。</p>
           <div class="button-row"><button id="field-run" type="button">查看本班檢測</button><button id="field-save" type="button">下載匿名檢測 JSON</button></div>
           <pre id="field-result" class="diagnostic-report">尚未檢測</pre>
           </section>
@@ -167,6 +192,14 @@
       <p id="preview-error" class="inline-error" hidden></p>
       <p id="preview-privacy" class="privacy-status" role="status"></p>
       <p id="preview-help" class="muted">請檢查去識別內容。背景 prompt 與完整 input 可展開核對。</p>
+      <section id="review-box" hidden>
+        <p id="review-label"></p>
+        <div id="review-values"></div>
+        <div class="button-row">
+          <button type="button" id="confirm-values" class="primary">保留已核對的數值</button>
+          <button type="button" id="mask-values">全部遮罩再預覽</button>
+        </div>
+      </section>
       <pre id="preview-clinical" class="preview-clinical"></pre>
       <div id="repair-user-section" hidden><label for="preview-user">修正病人資料 / 問題</label><textarea id="preview-user" rows="14" spellcheck="false"></textarea></div>
       <details id="preview-system-details"><summary>背景 Prompt</summary><label class="sr-only" for="preview-system">背景 Prompt 原文</label><textarea id="preview-system" rows="8" readonly spellcheck="false"></textarea></details>

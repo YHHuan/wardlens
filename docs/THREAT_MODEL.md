@@ -12,7 +12,7 @@
 
 | Threat | Control | Residual risk |
 |---|---|---|
-| PHI sent to cloud | cloud off by default; deterministic redaction; residual scan; exact preview; hash equality; per-request confirmation | narrative can contain indirect identifiers or rare-disease combinations |
+| PHI sent to cloud | cloud off by default; deterministic redaction; residual scan; explicit per-hit review of ambiguous unlabelled codes; exact preview; hash equality; per-request confirmation | users may misclassify identifiers as values, narrative can contain indirect identifiers or rare-disease combinations |
 | Key extracted from EXE | no embedded key/password; OS credential vault | compromised Windows account can access the vault |
 | Long key copied or mistyped | OAuth PKCE browser login; one-time loopback code; paste-once fallback; new web keys in memory by default, WinCred opt-in, never returned in the browser state DTO | clearing an input does not clear the system clipboard; compromised browser/account/Windows session remains able to obtain or use keys |
 | EMR password left on disk | session-only variable; UI clears password field; no credential log | process-memory compromise remains possible |

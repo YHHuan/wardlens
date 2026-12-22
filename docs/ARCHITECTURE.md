@@ -29,7 +29,7 @@ exact outbound preview + SHA-256
                                   safe Markdown / plain-text copy
 ```
 
-The v0.9 main UI uses an ordinary browser, preferably installed Edge InPrivate on Windows. It does not use Selenium or WebDriver. EMR login, cookies, fetching and LLM streaming remain in Python; a single Requests adapter serializes reads and revalidates each selected encounter. The independent WebDriver diagnostic is a feasibility probe for a future EMR adapter.
+The v0.10 main UI uses an ordinary browser, preferably installed Edge InPrivate on Windows. It does not use Selenium or WebDriver. EMR login, cookies, fetching and LLM streaming remain in Python; a single Requests adapter serializes reads and revalidates each selected encounter. The independent WebDriver diagnostic is a feasibility probe for a future EMR adapter.
 
 `web/launcher.py` owns the controller window and server lifecycle. `web/server.py` serves a fixed static allowlist and authenticated JSON API. `services/session.py` owns clinical state, jobs, preview integrity, settings and credential access. `services/rounding.py` builds the clinical overview; `web/assets/` renders it and the two AI workspaces. The target computer needs no Node, frontend build, CDN scripts or remote fonts.
 
@@ -41,7 +41,7 @@ By default, clinical state stays in Python memory and the browser DOM/JavaScript
 
 Each patient selection has a session epoch and each workspace draft has a revision. The controller rejects stale operations and permits only one active clinical/network job. An old tab cannot reuse its preview for a changed patient or draft. Generation must match the current preview ID and canonical payload hash, carry required confirmations, and consume its send authorization once. The LLM stream remains in Python; browser polling reads the accumulated answer rather than parsing provider SSE again.
 
-Blocked drafts stay in memory and are not approved requests. A repair is canonicalized, rescanned and hashed before it becomes a read-only preview. Changing the patient, draft, model or prompt invalidates approval. Stale-data and slow emergency-mode confirmations are enforced by the controller, not only UI controls. See [AI and trends](AI_AND_TRENDS.md) for history bounds and coverage semantics.
+The web API accepts an explicit review for each ambiguous, unlabelled numeric or alphanumeric hit on an unchanged draft. It binds the exact matches to that preview and rechecks the matches and payload hash on use. Labelled identifiers are ineligible. Blocked drafts stay in memory and are not approved requests. A repair is canonicalized, rescanned and hashed before it becomes a read-only preview. Changing the patient, draft, model or prompt invalidates approval. Stale-data and slow emergency-mode confirmations are enforced by the controller, not only UI controls. See [AI and trends](AI_AND_TRENDS.md) for history bounds and coverage semantics.
 
 A separate temporary `127.0.0.1` callback exists during explicit OpenRouter OAuth PKCE login. It receives a one-time code without clinical content and closes after success/timeout. The independent browser test starts its own loopback WebDriver service and fresh temporary Edge profile, exercises synthetic data and cleans up its own session/process tree. Neither is the main UI server or a replacement for the Requests EMR session.
 

@@ -387,3 +387,116 @@ def test_close_clears_clinical_state_even_when_adapter_cleanup_fails(session, mo
     monkeypatch.setattr(session.adapter, "logout", fail)
     session.close()
     assert not session.patients and not session.previews and not session._key
+
+
+@pytest.mark.parametrize("workspace", ["emergency", "rounding"])
+def test_numeric_review_bound_to_each_finding_and_original_draft(session, workspace):
+    choose_demo(session)
+    body = draft(session, workspace, data="Synthetic count 87654321 and 77654321")
+    blocked = session.action("prepare", body)
+    assert len(blocked["candidates"]) == 2
+    review = dict(
+        body,
+        system=blocked["system"],
+        user=blocked["user"],
+        review_id=blocked["review_id"],
+        checks=[True, True],
+    )
+    for changes in (
+        {"checks": [True]},
+        {"checks": [True, 1]},
+        {"checks": [True, False]},
+        {"user": "different"},
+        {"system": ""},
+        {"review_id": "expired"},
+    ):
+        with pytest.raises(UserError):
+            session.action("review_values", {**review, **changes})
+    approved = session.action("review_values", review)
+    assert approved["reviewed"] == 2 and not approved["blocked"]
+    with pytest.raises(UserError):
+        session.action("review_values", review)
+    copy = dict(body, preview_id=approved["preview_id"], sha256=approved["sha256"])
+    with pytest.raises(UserError):
+        session.action("copy_prompt", copy)
+    assert "87654321" in session.action("copy_prompt", dict(copy, confirm=True))["text"]
+    draft(session, workspace, data="Changed")
+    with pytest.raises(UserError):
+        session.action("copy_prompt", dict(copy, confirm=True))
+    assert not session.ai.client.calls
+
+
+def test_review_or_mask_and_no_override_for_identifiers(session):
+    from wardlens.security.deidentify import Finding
+    from wardlens.security.outbound import can_review
+
+    assert not can_review(
+        (Finding("possible_long_identifier", "", 1, 8), Finding("phone", "", 9, 19))
+    )
+    choose_demo(session)
+    body = draft(session, data="Synthetic count 87654321")
+    blocked = session.action("prepare", body)
+    masked = session.action(
+        "review_values",
+        dict(
+            body,
+            system=blocked["system"],
+            user=blocked["user"],
+            review_id=blocked["review_id"],
+            mask=True,
+        ),
+    )
+    assert not masked["blocked"] and not masked["reviewed"] and "87654321" not in masked["user"]
+
+
+def test_annotation_scope_and_clear(session):
+    choose_demo(session)
+    entry = dict(
+        epoch=session.epoch, patient_id="patient-1", pinned=True, note="Synthetic private note"
+    )
+    session.action("annotate", entry)
+    assert session.state()["selected"]["pinned"] and session.state()["note"] == entry["note"]
+    assert entry["note"] not in str(session.action("prepare", draft(session)))
+    session.action("select", dict(epoch=session.epoch, patient_id="patient-2"))
+    assert not session.state()["note"] and not session.state()["selected"]["pinned"]
+    with pytest.raises(UserError):
+        session.action("annotate", entry)
+    session.action("select", dict(epoch=session.epoch, patient_id="patient-1"))
+    assert session.state()["note"] == entry["note"]
+    session.action("logout", {})
+    assert entry["note"] not in str(session.state()) and not session._saved_annotations
+
+
+def test_private_package_download_on_readonly_install_during_login(session, monkeypatch):
+    from wardlens.security import personal
+
+    choose_demo(session)
+    sealed = "WLKEY1." + base64.b64encode(b"x" * 90).decode()
+
+    def deny_write(data):
+        raise PermissionError
+
+    monkeypatch.setattr(personal, "private_zip", lambda text: b"zip" if text == sealed else None)
+    monkeypatch.setattr(personal, "save_private", deny_write)
+    session.action("personal_build", {"sealed": sealed, "confirm": True})
+    finish(session)
+    assert "下載" in str(session.job) and session.state()["private_ready"]
+    assert sealed not in str(session.state())
+    with pytest.raises(UserError):
+        session.action("personal_download", {})
+    assert session.action("personal_download", {"confirm": True})["archive"] == b"zip"
+    session.action("logout", {})
+    with pytest.raises(UserError):
+        session.action("personal_download", {"confirm": True})
+
+
+def test_profile_picker_uses_only_catalog_or_builtins(session):
+    body = {"model": "openai/gpt-synthetic", "profile": "fast"}
+    with pytest.raises(UserError):
+        session.action("pick_model", body)
+    session.ai.client.available_models = lambda zdr_only: [body["model"]] if zdr_only else []
+    session.action("models", {"zdr": True})
+    finish(session)
+    session.action("pick_model", body)
+    assert session.settings.profile("fast").model == body["model"]
+    assert session.settings.require_zdr

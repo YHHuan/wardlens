@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from wardlens.emr.base import IncompleteFetchError, InterfaceChangedError, LoginError
 from wardlens.models import EMR_TIMEZONE, PatientBundle, PatientSummary
 from wardlens.security.deidentify import clean_clinical_headers
+from wardlens.services.clinical_brief import clinical_brief
 from wardlens.services.rounding import build_rounding_view
 
 _CULTURE = re.compile(r"culture|培養|no growth", re.I)
@@ -47,7 +48,8 @@ def _culture(bundle):
 
 def summary(bundle, urgent=False):
     view = build_rounding_view(bundle, include_content=False)
-    metrics, warnings = [], list(view["warnings"])
+    brief = clinical_brief(bundle,collapse_saline=not urgent)
+    metrics, warnings = [], list(view["warnings"])+brief["warnings"]
     warnings = [
         w
         for w in warnings
@@ -61,6 +63,9 @@ def summary(bundle, urgent=False):
         if label not in {
             "T",
             "BP",
+            "SBP",
+            "DBP",
+            "體重",
             "HR",
             "RR",
             "SpO₂",
@@ -75,26 +80,62 @@ def summary(bundle, urgent=False):
         }:
             continue
         point = row["latest_known"]
-        if not point:
-            warnings.append(f"{label} 時間不明或數值衝突，請查原文。")
-            continue
+        tied = row["latest_conflicts"]
+        history = []
+        if row["chartable"]:
+            # Repeated identical observations do not create additional graph endpoints.
+            ordered = {item["timestamp"]: item for item in row["all_values"]}
+            history = [
+                {
+                    "value": item["value"][:60],
+                    "numeric": item["numeric"],
+                    "timestamp": item["timestamp"],
+                    "time": item["time"][:40],
+                    "time_precision": item["time_precision"],
+                }
+                for item in list(ordered.values())[-8:]
+            ]
         basis = {"report": "報告 ", "collection": "採檢 "}.get(row["time_basis"], "")
+        note = ""
+        if tied:
+            count = row["latest_conflicts_count"]
+            note = f"同時段 {count} 個值，先後不明，請核對原表" + (
+                "（僅列五筆）" if count > 5 else ""
+            )
+            value = " / ".join(item["value"][:20] for item in tied)
+            stamps = {item["timestamp"] for item in tied}
+            clock = tied[0]["time"] if len(stamps) == 1 else tied[0]["timestamp"][:10]
+            warnings.append(f"{label} {note}")
+        elif point is None:
+            warnings.append(f"{label} 未取得時間明確的量測，請查原文。")
+            continue
+        else:
+            value, clock = point["value"][:60], point["time"]
+            if not row["chronology_complete"]:
+                note = "另有時間未明或衝突紀錄，請核對原表"
+            elif row["values"] and point != row["values"][-1]:
+                note = "較新列無結果，列出最近有值的一筆"
         detail = " · ".join(filter(None, (row["specimen"], row["method"])))
         metrics.append(
             {
                 "label": label + (" · " + detail[:40] if detail else ""),
                 "unit": row["unit"][:30],
-                "value": point["value"][:60],
-                "time": basis + point["time"][:40],
+                "value": value,
+                "time": basis + clock[:40],
+                "chartable": len(history) > 1,
+                "history": history,
+                "note": note,
             }
         )
-    if not view["vitals"]:
+    if not bundle.records_of("vital_signs") or not any(
+        r["label"] in {"HR", "T", "BP", "SBP", "DBP", "SpO₂", "RR"} for r in view["vitals"]
+    ):
         warnings.insert(0, "未取得可辨識的生命徵象。")
     if not view["trends"]:
         warnings.insert(0, "未取得可辨識的檢驗趨勢。")
     notes = [s[:200] for s in view["todos"][:3]] if view["todo_kind"] == "todo" else []
     if urgent:
-        notes = ["用藥摘錄 · " + s[:150] for s in view["medications"][:4]] or [
+        notes = ["用藥摘錄 · " + s[:150] for s in brief["medications"][:4]] or [
             "未取得可顯示的用藥。"
         ]
         notes.append("過敏及完整用藥須核對原始紀錄。")
@@ -122,8 +163,17 @@ def summary(bundle, urgent=False):
         "notes": notes,
         "warnings": [s[:180] for s in warnings[:8]],
         "metrics": metrics[:18],
-        "reports": [] if urgent else _culture(bundle),
+        "reports": [] if urgent else (brief["reports"][:4] or _culture(bundle)),
+        "procedures":brief["procedures"][:3],
         "cached": False,
+        "_extraction_counts": {
+            "missing_panel_cells": sum(row["missing_count"] for row in rows),
+            "latest_conflicts": sum(bool(row["latest_conflicts"]) for row in rows),
+            "chartable_metrics": sum(item["chartable"] for item in metrics),
+            "weight_values": sum(
+                row["point_count"] for row in view["vitals"] if row["label"] == "體重"
+            ),
+        },
     }
 
 
@@ -170,6 +220,14 @@ class ShiftQueue:
                 "partial",
                 "cache_saved",
                 "cache_failed",
+                "cache_no_values",
+                "cache_scope",
+                "cache_unavailable",
+                "cache_io_error",
+                "missing_panel_cells",
+                "latest_conflicts",
+                "chartable_metrics",
+                "weight_values",
             ),
             0,
         )
@@ -307,6 +365,7 @@ class ShiftQueue:
 
         def publish(bundle):
             view = summary(bundle, j.urgent)
+            view.pop("_extraction_counts", None)
             with s._lock:
                 if j.status == "running" and not s._closed:
                     bind(bundle.patient)
@@ -385,6 +444,8 @@ class ShiftQueue:
                 j.retried = True
                 return
             self.counts["reads"] += 1
+            for key, number in result.pop("_extraction_counts", {}).items():
+                self.counts[key] += number
             j.bundle = bundle
             j.summary = result
             j.status = "partial" if result["warnings"] or not bundle.records else "complete"
@@ -397,4 +458,14 @@ class ShiftQueue:
                     saved = False
                 self.counts["cache_saved" if saved else "cache_failed"] += 1
                 if not saved:
-                    result["warnings"].append("未寫入個人暫存。")
+                    reason = getattr(self.cache, "save_status", "cache_io_error")
+                    if reason not in {"cache_scope", "cache_unavailable", "cache_no_values"}:
+                        reason = "cache_io_error"
+                    self.counts[reason] += 1
+                    detail = {
+                        "cache_scope": "未能確認登入和住院範圍",
+                        "cache_unavailable": "此 Windows 帳戶無法使用加密暫存",
+                        "cache_no_values": "無符合單位、時間與身分限制的明確數值",
+                        "cache_io_error": "保護或寫入檔案失敗",
+                    }
+                    result["warnings"].append("未寫入個人暫存，" + detail[reason] + "。")

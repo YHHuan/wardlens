@@ -32,7 +32,7 @@
       if (point.value == null) return false;
       // The backend validates clinical suffixes (units and H/L flags). Retain
       // those labels, but require the numeric prefix to agree with its value.
-      const number = String(point.value).trim().match(/^[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?(?=\s|$)/i);
+      const number = String(point.value).trim().match(/^[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?(?=\s|$|(?:[%％℃]|°C|kg|公斤|mmHg|bpm|\/min|次\/分)(?:\s|$))/i);
       return !number || Number(number[0].replace(/,/g, "")) !== point.numeric;
     })) return [];
     const points = observations.map(point => ({x: Date.parse(point.timestamp || ""), y: point.numeric, observation: point})).sort((a, b) => a.x - b.x);
@@ -161,6 +161,7 @@
       const options = {method: payload === undefined ? "GET" : "POST", headers, cache: "no-store", credentials: "omit", redirect: "error", mode: "same-origin", signal: controller.signal};
       if (payload !== undefined) { headers["Content-Type"] = "application/json"; options.body = JSON.stringify(payload); }
       const response = await fetch(path, options);
+      if (path === "/api/personal_download" && response.ok && response.headers.get("Content-Type") === "application/zip") return await response.blob();
       let result;
       try { result = await response.json(); } catch (_) { throw new ApiError("本機服務回應不完整，請重新開啟介面。", response.status); }
       if (!response.ok || result.ok === false) {
@@ -188,6 +189,7 @@
     try { return await operation(); } finally { requestBusy = false; updateControls(); }
   }
   function closePreview() {
+    $("review-values").replaceChildren();
     preview = null; previewWorkspace = "";
     if ($("preview-dialog").open) $("preview-dialog").close();
     for (const id of ["preview-clinical", "preview-full", "preview-hash", "preview-meta", "preview-privacy", "preview-error"]) setText(id, "");
@@ -253,7 +255,8 @@
       node.classList.toggle("active", selected);
       if (selected) node.setAttribute("aria-current", "page"); else node.removeAttribute("aria-current");
     }
-    $("patient-heading").hidden = name === "shift";
+    $("patient-heading").hidden = !["rounding","emergency"].includes(name);
+    $("patient-tools").hidden = $("patient-heading").hidden || !state?.selected_id;
     $("scope-note").hidden=name==="shift"||!$("scope-note").textContent;
     for (const tab of ["shift","rounding", "emergency", "settings", "browser"]) $("tab-" + tab).hidden = tab !== name;
   }
@@ -323,6 +326,14 @@
     const question = idle(element("textarea", null, "question-box")); question.id = key + "-question"; question.rows = emergency ? 4 : 3;
     question.placeholder = emergency ? "例如：突然喘、目前生命徵象、氧氣裝置、已做處置與反應…" : "留白可整理今日查房重點；或輸入想確認的趨勢、報告、待辦…";
     section.append(questionLabel, question);
+    if (!emergency) {
+      const medButton=idle(button("整理用藥與抗生素起始日", "med-question", ()=>{
+        const instruction="只整理目前用藥。依有紀錄的適應症分組，同組一行，列學名、劑量、途徑、頻次與 PRN 條件，勿臆測用途。另列抗生素、醫囑起始日與首次實際給藥時間，缺漏標未知。停用或狀態不明須分開，不能算入現用。";
+        if(question.value.includes(instruction)) return;
+        workflow.value="qa";question.value=[question.value.trim(),instruction].filter(Boolean).join("\n");markDraft(key);question.focus();
+      },"quiet med-button"));
+      section.append(medButton);
+    }
     const actions = element("div", null, "workspace-actions"), buttons = element("div", null, "button-row");
     const prepare = idle(button("預覽並送出", key + "-prepare", () => handlePreview(key, "send"), "primary"));
     const copyInput = idle(button("複製給其他 AI", key + "-copy-input", () => handlePreview(key, "copy")));
@@ -333,7 +344,15 @@
     answerHeading.append(element("h3", "AI 回答"));
     const citationLabel = element("label", null, "check"), citations = element("input"); citations.type = "checkbox"; citations.id = key + "-citations"; citationLabel.append(citations, document.createTextNode("顯示來源標記"));
     const copyAnswer = button("複製純文字", key + "-copy-answer", () => copyText(md.toPlainText(workspaces[key].answerText, {hideCitations: !citations.checked})).catch(error => notice(error.message, "error")), "quiet");
-    tools.append(citationLabel, copyAnswer); answerHeading.append(tools);
+    const noteAnswer = idle(button("存入本班筆記",key+"-save-note",()=>exclusive(async()=>{
+      const answer=workspaces[key].answerText;
+      if (!answer || !state?.selected_id) throw new Error("請先選取病人並產生回答。");
+      const note=[$("patient-note").value.trim(),"AI 草稿（需核對）\n"+md.toPlainText(answer,{hideCitations:true})].filter(Boolean).join("\n\n");
+      if (note.length>12000) throw new Error("筆記超過 12000 字，請只保留需要的段落。");
+      await annotate({note});
+      notice("已存入這位病人的本班筆記。","success");
+    }).catch(showError),"quiet"));
+    tools.append(citationLabel,noteAnswer,copyAnswer); answerHeading.append(tools);
     const answerStatus = element("p", "尚未生成", "answer-status"), answer = element("article", null, "markdown"); answer.id = key + "-answer"; answer.setAttribute("aria-label", "AI 回答內容");
     answer.append(element("p", "回答會顯示在這裡。", "answer-placeholder"));
     const rawDetails = element("details", null, "answer-raw"), raw = element("pre"); rawDetails.append(element("summary", "Markdown 原文"), raw);
@@ -344,14 +363,14 @@
     for (const field of [workflow, profile].filter(Boolean)) field.addEventListener("change", () => markDraft(key));
     citations.addEventListener("change", () => { workspaces[key].answerSignature = ""; if (state) renderAnswer(key, state.answers[key], state.drafts[key].revision); });
   }
-  function hasDraftEdits() { return Object.values(workspaces).some(workspace => workspace.modified || workspace.question.value.trim()); }
+  function hasDraftEdits() { return Boolean(state && $("patient-note").value !== (state.note||"")) || Object.values(workspaces).some(workspace => workspace.modified || workspace.question.value.trim()); }
   function renderPatients() {
     const query = $("patient-filter").value.trim().toLowerCase();
     const signature = JSON.stringify([state.patients, state.selected_id, query]);
     if (renderedPatients === signature) return;
     renderedPatients = signature;
     const list = $("patient-list"), nodes = [];
-    for (const patient of state.patients || []) {
+    for (const patient of [...(state.patients || [])].sort((a,b)=>Number(b.pinned)-Number(a.pinned))) {
       if (query && ![patient.name, patient.location, patient.histno].join(" ").toLowerCase().includes(query)) continue;
       const node = idle(button("", null, () => exclusive(async () => {
         if (patient.id === state.selected_id) { selectTab("rounding"); return; }
@@ -364,8 +383,9 @@
       node.setAttribute("aria-label", [patient.location, patient.name, patient.age, patient.sex].filter(Boolean).join(" "));
       if (patient.id === state.selected_id) node.setAttribute("aria-current", "true");
       const name = element("span", patient.name || "未提供姓名", "patient-name");
-      if (patient.loaded) name.append(element("span", "已載入", "loaded-indicator"));
-      node.append(name, element("span", patient.location || "床位未辨識", "patient-location"), element("span", [patient.histno, patient.age ? patient.age + " 歲" : "", patient.sex].filter(Boolean).join(" · "), "patient-meta"));
+      if(patient.pinned) name.prepend(document.createTextNode("★ "));
+      if(patient.has_note) name.append(element("span","筆記","loaded-indicator"));
+      node.append(name, element("span", patient.location || "床位未辨識", "patient-location"), element("span", [patient.histno, patient.age ? (/^[0-9]+$/.test(patient.age) ? patient.age + " 歲" : patient.age) : "", patient.sex].filter(Boolean).join(" · "), "patient-meta"));
       nodes.push(node);
     }
     list.replaceChildren(...nodes);
@@ -381,6 +401,31 @@
       values.slice(maximum || 4).forEach(value => rest.append(element("li", value))); detail.append(rest); section.append(detail);
     }
     return section;
+  }
+  function miniTrend(row) {
+    if (!row.chartable) return null;
+    const points = validPlotPoints({...row, all_values: row.history || row.values});
+    if (!points.length) return null;
+    const min = Math.min(...points.map(p=>p.y)), max = Math.max(...points.map(p=>p.y));
+    const x = t=>5+136*(t-points[0].x)/(points.at(-1).x-points[0].x);
+    const y = v=>max===min?17:28-22*(v-min)/(max-min);
+    const make = (tag, attrs) => {
+      const el=document.createElementNS("http://www.w3.org/2000/svg",tag);
+      for(const [k,v] of Object.entries(attrs)) el.setAttribute(k,v);
+      return el;
+    };
+    const svg=make("svg",{viewBox:"0 0 146 34",class:"mini-trend",role:"img",
+      "aria-label":row.label+" · "+points.map(p=>p.observation.time+" "+p.observation.value).join(" → ")});
+    svg.append(make("polyline",{points:points.map(p=>x(p.x)+","+y(p.y)).join(" ")}));
+    for(const p of points) {
+      const circle=make("circle",{cx:x(p.x),cy:y(p.y),r:p===points.at(-1)?3.5:2.6});
+      const title=make("title",{});title.textContent=p.observation.time+" · "+p.observation.value+" "+(row.unit||"");
+      circle.append(title);svg.append(circle);
+    }
+    return svg;
+  }
+  function tiedValues(row){
+    return (row.latest_conflicts||[]).map(p=>p.value).join(" / ");
   }
   function trendChart(row) {
     const points = validPlotPoints(row);
@@ -443,12 +488,14 @@
       const presentation = trendPresentation(row), latest = presentation.latest;
       const tr = element("tr"), label = element("th", row.label, "trend-label"); label.scope = "row";
       label.append(element("span", [row.unit || "單位未提供", row.specimen, row.method].filter(Boolean).join(" · "), "trend-unit"));
-      const last = element("td", latest ? latest.value : presentation.latestConflict ? "待核對" : "時間未明", "trend-last");
+      const last = element("td", latest ? latest.value : presentation.latestConflict ? (tiedValues(row)||"待核對") : "時間未明", "trend-last");
       if (latest && latest.time) last.append(element("span", (row.time_basis === "report" ? "報告 " : "") + latest.time, "trend-unit"));
       const trend = element("td"), chain = element("div", null, "trend-chain");
       const values = presentation.known.length ? presentation.known : presentation.unknown.slice(-3);
       values.forEach((point, index) => { if (index) chain.append(element("span", presentation.known.length ? presentation.separators[index] : "/", "trend-arrow")); const value = element("span", point.value); value.title = point.time || "時間未辨識"; chain.append(value); });
       if (!values.length) chain.append(document.createTextNode("未提供"));
+      const spark=miniTrend(row);
+      if (spark) trend.append(spark);
       trend.append(chain);
       if (presentation.hasConflicts) trend.append(element("span", "時間或數值衝突", "trend-flag warning"));
       if (presentation.unknownCount) trend.append(element("span", (presentation.known.length ? "另有 " : "") + presentation.unknownCount + " 筆時間未明", "trend-flag warning"));
@@ -585,8 +632,11 @@
       const strip = element("div", null, "vitals-strip");
       for (const row of view.vitals) {
         const presentation = trendPresentation(row), latest = presentation.latest, cell = element("div", null, "vital");
-        const value = element("div", latest ? latest.value : presentation.latestConflict ? "時間或數值衝突，請核對" : presentation.unknown.length ? presentation.unknown.map(point => point.value).join(" / ") : "未提供", "vital-value"); if (row.unit && !presentation.latestConflict) value.append(element("small", row.unit));
+        const value = element("div", latest ? latest.value : presentation.latestConflict ? (tiedValues(row)||"時間或數值衝突，請核對") : presentation.unknown.length ? presentation.unknown.map(point => point.value).join(" / ") : "未提供", "vital-value"); if (row.unit && !String(latest?.value||"").endsWith(row.unit)) value.append(element("small", row.unit));
         cell.append(element("div", row.label, "vital-label"), value, element("div", latest && latest.time ? latest.time : presentation.latestConflict ? presentation.lastKnownTime || "時間或數值衝突" : "量測時間未辨識", "vital-time"));
+        const spark=miniTrend(row);
+        if(spark) cell.append(spark);
+        if (presentation.latestConflict) cell.append(element("div","同一時間有不同結果，請核對","vital-time warning"));
         if (presentation.hasConflicts && !presentation.latestConflict) cell.append(element("div", presentation.hasTimeConflict ? "時間或數值衝突，請核對" : "同時點數值衝突，請核對", "vital-time warning"));
         if (presentation.hasConflicts && row.note) cell.append(element("div", row.note, "vital-time warning"));
         if (presentation.unknownCount) cell.append(element("div", (latest ? "另有" : "") + "時間未明 " + presentation.unknownCount + " 筆；請展開核對" + (presentation.unknownCount > presentation.unknown.length ? "（此處僅列部分）" : ""), "vital-time warning"));
@@ -603,6 +653,21 @@
     }
     const briefs = element("div", null, "brief-grid");
     briefs.append(shortList(view.todo_kind === "excerpt" ? "入院紀錄頂端摘錄" : "待辦 / 追蹤", view.todos, "未辨識到明確待辦，請核對入院紀錄。", 5), shortList("用藥紀錄", view.medications, "尚無可讀用藥紀錄。", 4)); nodes.push(briefs);
+    const summary=view.clinical;
+    if (summary) {
+      const meds=briefs.lastElementChild || briefs.children[1];
+      if (summary.cancelled) meds.append(element("p","已略過 "+summary.cancelled+" 筆明確停用或取消醫囑。","muted"));
+      if (summary.saline?.length) {
+        const details=element("details");
+        details.append(element("summary","單純生理食鹽水 · "+summary.saline.length+" 筆（查房草稿已收合）"));
+        for(const line of summary.saline) details.append(element("p",line));
+        meds.append(details);
+      }
+      const other=element("div",null,"brief-grid");
+      other.append(shortList("近期報告 · 含索引線索",summary.reports,"沒有可核對的報告摘錄，請檢查下方索引與擷取範圍。",4),
+        shortList("管路與處置 · 請核對現況",summary.procedures,"尚未取得相關處置線索，請查院內原表。",4));
+      nodes.push(other);
+    }
     nodes.push(labBrowser(view.trends || []));
     const reports = Array.isArray(view.report_details) ? view.report_details : (view.sources || []).filter(source => /report|報告/i.test(source.type || ""));
     nodes.push(reportBrowser(reports, false));
@@ -655,10 +720,26 @@
     if (workspace.answerText) md.render(workspace.answer, workspace.answerText, {hideCitations: !workspace.citations.checked});
     else workspace.answer.replaceChildren(element("p", answer.status === "running" ? "模型正在處理，文字會逐步出現在這裡。" : "回答會顯示在這裡。", "answer-placeholder"));
   }
+  let zdrModels = null;
+  function fillModelChoices() {
+    if (!state) return;
+    const select=$("model-choice"), family=$("model-family").value || "all";
+    const ids=(zdrModels || state.builtins || []).filter(id=>family==="all" || id.startsWith(family));
+    const chosen=state.profiles.find(p=>p.key===$("model-profile").value)?.model;
+    const sortGroup = id => ["openai/gpt","anthropic/claude","google/gemini"].findIndex(prefix=>id.startsWith(prefix));
+    ids.sort((a,b)=>(sortGroup(a)+4)%4-(sortGroup(b)+4)%4 || b.localeCompare(a,"en",{numeric:true}));
+    select.replaceChildren(...ids.map(id=>{const item=element("option",id);item.value=id;return item;}));
+    if (ids.includes(chosen)) select.value=chosen;
+    if(!ids.length) {const blank=element("option","沒有符合的模型");blank.value="";select.append(blank);}
+  }
   function renderProfiles(profiles) {
     const signature = JSON.stringify(profiles);
     if (signature === renderedProfiles) return;
     renderedProfiles = signature;
+    const menu=$("model-profile"), current=menu.value;
+    menu.replaceChildren(...profiles.map(p=>{const option=element("option",p.label);option.value=p.key;return option;}));
+    if (profiles.some(p=>p.key===current)) menu.value=current;
+    fillModelChoices();
     for (const [key, workspace] of Object.entries(workspaces)) {
       const selected = workspace.profile.value || (state.drafts[key] && state.drafts[key].profile) || (key === "emergency" ? "emergency_fast" : "fast");
       workspace.profile.replaceChildren(...profiles.map(profile => { const option = element("option", profile.label); option.value = profile.key; option.title = profile.model; return option; }));
@@ -676,6 +757,7 @@
     if (knownJobs.size > 40) knownJobs.delete(knownJobs.values().next().value);
     const partialLoad = job.kind === "load" && job.status === "cancelled" && job.result && job.result.partial && state.overview && state.overview.coverage && state.overview.coverage.cancelled;
     const adopt = adoptAfterJobs.delete(job.id) && (job.status === "complete" || partialLoad);
+    if (job.kind === "models" && job.status === "failed") setText("zdr-status","載入失敗。"+job.error);
     if (job.kind === "personal_build" && job.status === "failed") setText("private-result",job.error);
     if (job.status === "failed") notice(job.error || "操作失敗，請重試。", "error");
     else if (job.status === "complete" && job.result) {
@@ -684,6 +766,11 @@
       if (result.format && String(result.format).startsWith("WardLens-Browser-Diagnostics")) {
         browserReport = result; setText("browser-report", JSON.stringify(result, null, 2));
       } else if (Array.isArray(result.models)) {
+        if (result.zdr) {
+          zdrModels=result.models.map(m=>m.id);
+          fillModelChoices();
+          setText("zdr-status","已載入 "+zdrModels.length+" 個 ZDR 模型。從系列和模型選單選好，再按套用。");
+        }
         $("model-catalog").replaceChildren(...result.models.map(model => { const item = element("option", model.name || model.id); item.value = model.id; return item; }));
         setText("catalog-status", "已載入 " + result.models.length + " 個模型");
       } else if (typeof result.text === "string") notice(result.text, "success");
@@ -714,7 +801,8 @@
     $("locked-screen").hidden=true; $("app-shell").hidden=false;
     const epochChanged = !state || state.epoch !== incoming.epoch;
     if (!state) {
-      $("doctor-role").value=incoming.settings.default_role;
+      $("search-by").value=incoming.settings.default_ward && !incoming.settings.default_doctor?"ward":"doctor";
+      updateSearchMode();
       $("ward").value=incoming.settings.default_ward;
       $("doctor-id").value=incoming.settings.default_doctor;
       $("shift-cache-opt").checked=incoming.settings.shift_cache;
@@ -734,6 +822,14 @@
     setText("list-status", state.list_status);
     if (!demoDirty) $("demo").checked = Boolean(state.demo);
     if (state.logged_in && !previousLoggedIn) $("login-panel").open = false;
+    $("patient-tools").hidden = $("patient-heading").hidden || !state.selected_id;
+    setText("pin-current",state.selected?.pinned?"★ 取消釘選":"☆ 釘選病人");
+    setText("note-summary",state.note?"本班筆記 · 已儲存":"本班筆記");
+    if (epochChanged) {
+      $("patient-note").value = state.note||"";
+      $("patient-notebook").open=false;
+      setText("note-status","");
+    }
     if (state.selected) setText("selected-patient", [state.selected.location, state.selected.name, state.selected.age ? state.selected.age + " 歲" : "", state.selected.sex].filter(Boolean).join(" · "));
     else setText("selected-patient", "選取病人，開始整理");
     const minutes = state.snapshot_age_minutes;
@@ -748,7 +844,7 @@
       renderAnswer(key, state.answers[key], state.drafts[key].revision);
     }
     renderPatients(); renderOverview(state.overview);
-    window.renderShift(state, {tab:selectTab, run:async (name,payload)=>{
+    window.renderShift(state, {tab:selectTab,miniTrend, run:async (name,payload)=>{
       if(name==="shift_open" && hasDraftEdits() && !window.confirm("打開卡片會取代單床工作區的草稿與回答，確定繼續？")) throw new Error("已保留原工作區。");
       const result=await action(name,payload);
       await refreshState();
@@ -771,6 +867,7 @@
     setText("scope-note",coverage.selected_year?coverage.selected_year+" 年檢驗及報告 · 病歷與生命徵象仍屬本次住院":coverage.shift?"值班快照，僅近期部分來源。需要長期趨勢請選回溯後載入。":"");
     $("scope-note").hidden=!$("scope-note").textContent||!$("tab-shift").hidden;
     if (!lookbackDirty || jobNeedsAdoption) { $("lookback").value = String(state.settings.lab_lookback_months || 12); lookbackDirty = false; }
+    $("private-download").hidden = !state.private_ready;
     $("open-private").hidden = !state.personal_package || state.has_api_key;
     $("personal-hint").hidden = !state.personal_package;
     $("temporary-label").hidden = !!state.personal_package;
@@ -798,12 +895,23 @@
     setText("preview-meta", [result.model || "", result.snapshot_age_minutes == null ? "手動提供資料" : "擷取約 " + result.snapshot_age_minutes + " 分鐘前"].filter(Boolean).join(" · "));
     const privacy = privacyPresentation(result.deidentification);
     setText("preview-privacy", privacy.text); $("preview-privacy").className = "privacy-status" + (privacy.warning ? " warning" : "");
+    $("review-box").hidden = !blocked || !result.review_id;
+    $("review-values").replaceChildren();
+    $("confirm-values").hidden = !result.candidates?.length;
+    setText("review-label", result.candidates?.length ? "逐項確認標示的內容是檢驗值或醫療文字，且不含可識別資料。不確定時請遮罩。" : "偵測到識別欄位或待確認項目過多，請遮罩或修正。");
+    for (const hit of result.candidates || []) {
+      const label=element("label",null,"check review-item"),check=element("input"),span=element("span");
+      check.type="checkbox";check.addEventListener("change",updatePreviewControls);
+      span.append(document.createTextNode(hit.before),element("mark",hit.value),document.createTextNode(hit.after));
+      label.append(check,span);$("review-values").append(label);
+    }
+    if (result.reviewed) setText("preview-privacy","已人工確認 "+result.reviewed+" 處。仍需核對完整預覽。");
     $("preview-error").hidden = !blocked;
     setText("preview-error", blocked ? (result.error || "內容仍有疑似識別資料，請修正後重新檢查。") + (result.risks && result.risks.length ? "\n" + result.risks.join("、") : "") : "");
     $("preview-clinical").hidden = blocked; setText("preview-clinical", result.clinical || "");
     $("repair-user-section").hidden = !blocked; $("preview-user").value = result.user || "";
     $("preview-system").value = result.system || ""; $("preview-system").readOnly = !blocked;
-    $("preview-system-details").open = blocked;
+    $("preview-system-details").open = blocked && !result.candidates?.length;
     $("preview-full-details").hidden = blocked; $("preview-full-details").open = false;
     setText("preview-full", "WARDLENS-PROMPT-V1\n<SYSTEM>\n" + (result.system || "").trim() + "\n</SYSTEM>\n<USER>\n" + (result.user || "").trim() + "\n</USER>");
     setText("preview-hash", result.sha256 ? "SHA-256 " + result.sha256 : "");
@@ -815,7 +923,7 @@
     $("zdr-row").hidden = result.require_zdr !== false || mode === "copy";
     $("preview-repair").hidden = !blocked; $("preview-copy").hidden = blocked;
     $("preview-send").hidden = blocked || mode === "copy";
-    setText("preview-help", blocked ? "請遮罩疑似識別資料。背景 prompt 也已展開供檢查；重新檢查通過前不會送出。" : "請閱讀本次去識別資料，確認後再送出或複製。背景 prompt 與完整 input 可展開核對。");
+    setText("preview-help", blocked ? "核對或修改後，仍會先顯示完整預覽。" : "請閱讀本次去識別資料，確認後再送出或複製。背景 prompt 與完整 input 可展開核對。");
     setText("preview-destination", mode === "copy" ? "複製的是本次已檢查的完整 input。貼到其他服務前請再次確認資料使用權限。" : "確認送出後，內容將經 OpenRouter 與上游模型處理。");
     if (!$("preview-dialog").open) $("preview-dialog").showModal();
     updatePreviewControls();
@@ -823,6 +931,9 @@
   function updatePreviewControls() {
     if (!preview) return;
     const busy = requestBusy || Boolean(state && state.busy);
+    const edited = preview.blocked && ($("preview-system").value !== preview.system || $("preview-user").value !== preview.user);
+    $("mask-values").disabled = busy || edited;
+    $("confirm-values").disabled = busy || edited || !preview.candidates?.length || [...$("review-values").querySelectorAll("input")].some(x=>!x.checked);
     $("preview-repair").disabled = busy;
     $("preview-copy").disabled = busy || !$("confirm-review").checked;
     $("preview-send").disabled = busy || !$("confirm-review").checked ||
@@ -913,11 +1024,26 @@
     catch(e){setText("unlock-error",e.message);}
   },"submit");
   bind("end-locked",async()=>{if(window.confirm("結束並清除本班？")){await action("close");disconnect();}});
+  function updateSearchMode(){
+    for (const [mode,id] of [["doctor","doctor-id"],["ward","ward"],["chart","histnos"]]) $(id).hidden=$("search-by").value!==mode;
+  }
+  bind("search-by",updateSearchMode,"change");
+  async function annotate(fields) {
+    await action("annotate",{epoch:state.epoch,patient_id:state.selected_id,...fields});
+    await refreshState();
+    if(Object.hasOwn(fields,"note")) {
+      $("patient-note").value=state.note || "";
+      setText("note-status",state.note?"已儲存":"已清除");
+    }
+  }
+  bind("pin-current",()=>exclusive(()=>annotate({pinned:!state.selected?.pinned})));
+  bind("save-note",()=>exclusive(()=>annotate({note:$("patient-note").value})));
+  $("patient-note").addEventListener("input",()=>setText("note-status","尚未儲存"));
   async function preferences(source) {
     const old=state.settings;
-    const values=source==="cache"?[old.default_ward,old.default_doctor,old.default_role]:source==="clear"?["","","resident"]:[$("ward").value.trim(),$("doctor-id").value.trim(),$("doctor-role").value];
+    const values=source==="cache"?[old.default_ward,old.default_doctor,old.default_role]:source==="clear"?["","","resident"]:[$("ward").value.trim(),$("doctor-id").value.trim(),"resident"];
     await action("shift_preferences",{ward:values[0],doctor_id:values[1],role:values[2],cache:source==="cache"?$("shift-cache-opt").checked:old.shift_cache});
-    if(source==="clear"){$("ward").value="";$("doctor-id").value="";$("doctor-role").value="resident";}
+    if(source==="clear"){$("ward").value="";$("doctor-id").value="";}
     await refreshState();notice("已更新本機偏好。","success");
   }
   bind("save-defaults",()=>preferences("save"));bind("forget-defaults",()=>preferences("clear"));
@@ -939,15 +1065,21 @@
   }), "submit");
   bind("logout-button", () => exclusive(async () => {
     if (!window.confirm("登出並清除病人資料、問題與回答？")) return;
-    await action("logout"); $("username").value = ""; $("password").value = ""; $("histnos").value = ""; $("patient-filter").value = ""; closePreview(); clearClipboardIfSame(); await refreshState(); $("login-panel").open = true;
+    await action("logout");
+    for (const id of ["api-key","private-key","private-new","private-repeat","private-password","patient-note"]) $(id).value="";
+    setText("private-result","");setText("field-result","");
+    $("username").value = ""; $("password").value = ""; $("histnos").value = ""; $("patient-filter").value = ""; closePreview(); clearClipboardIfSame(); await refreshState(); $("login-panel").open = true;
   }));
   bind("search-form", () => exclusive(async () => {
     if ((hasDraftEdits() || state.shift.jobs.length) && !window.confirm("重新查詢會清除目前草稿、回答、本班卡片與待辦，確定繼續？")) return;
-    closePreview(); selectTab("shift"); await startJob("search", {role:$("doctor-role").value,doctor_id: $("doctor-id").value.trim(), ward: $("ward").value.trim(), histnos: $("histnos").value.trim()}, true);
+    const mode=$("search-by").value;
+    const payload={doctor_id:mode==="doctor"?$("doctor-id").value.trim():"",ward:mode==="ward"?$("ward").value.trim():"",histnos:mode==="chart"?$("histnos").value.trim():""};
+    $("patient-filter").value=""; closePreview();selectTab("shift");await startJob("search",payload,true);
   }), "submit");
   bind("patient-filter", () => { if (state) { renderPatients(); updateControls(); } }, "input");
   bind("load-patient", () => exclusive(async () => {
     if (Object.values(workspaces).some(workspace => workspace.modified) && !window.confirm("成功載入後會取代兩頁已編輯的資料，問題會保留。確定更新？")) return;
+    if ($("patient-note").value !== (state.note||"")) await annotate({note:$("patient-note").value});
     await Promise.all(Object.keys(workspaces).map(flushDraft)); closePreview();
     await startJob("load", {epoch: state.epoch, months: Number($("lookback").value)||state.settings.lab_lookback_months,history_year:Number($("lookback").selectedOptions[0]?.dataset.year)||null}, true);
   }));
@@ -956,6 +1088,14 @@
   bind("preview-close", closePreview);
   $("preview-dialog").addEventListener("cancel", event => { event.preventDefault(); closePreview(); });
   for (const id of ["confirm-review", "confirm-stale", "confirm-slow", "confirm-zdr"]) $(id).addEventListener("change", updatePreviewControls);
+  for (const id of ["preview-user","preview-system"]) $(id).addEventListener("input",updatePreviewControls);
+  for (const id of ["mask-values","confirm-values"]) bind(id,()=>exclusive(async()=>{
+    const key=previewWorkspace;
+    const result=await action("review_values",{epoch:state.epoch,workspace:key,revision:workspaces[key].revision,
+      review_id:preview.review_id,system:$("preview-system").value,user:$("preview-user").value,
+      mask:id==="mask-values",checks:[...$("review-values").querySelectorAll("input")].map(x=>x.checked)});
+    displayPreview(result,key,previewMode);
+  }));
   bind("preview-repair", () => exclusive(async () => {
     const key = previewWorkspace, result = await action("repair", {epoch: state.epoch, workspace: key, revision: workspaces[key].revision, system: $("preview-system").value, user: $("preview-user").value});
     displayPreview(result, key, previewMode);
@@ -975,14 +1115,24 @@
   $("copy-dialog").addEventListener("cancel", () => { $("copy-text").value = ""; });
   bind("private-create", () => exclusive(async () => {
     const key = $("private-key").value.trim(), pass = $("private-new").value, repeat = $("private-repeat").value;
-    $("private-key").value = $("private-new").value = $("private-repeat").value = "";
-    setText("private-result","");
-    if (state.logged_in || state.patients.length) throw new Error("請先登出，再製作個人版。");
-    if (pass !== repeat) throw new Error("兩次通關片語不一致。");
-    const sealed = await window.WardKeyFile.seal(key, pass);
-    await startJob("personal_build", {sealed, confirm:true});
-    if (state?.busy) setText("private-result","正在製作，請等候完成後再關閉。");
+    const progress = text => { setText("private-result",text); $("private-result").scrollIntoView({block:"nearest"}); };
+    try {
+      if (!key || !pass || !repeat) throw new Error("請貼上完整 Key，並輸入兩次至少 14 字的通關片語。");
+      if (pass !== repeat) throw new Error("兩次通關片語不一致，請修正再試。");
+      progress("正在本機加密…");
+      const sealed = await window.WardKeyFile.seal(key, pass);
+      $("private-key").value = $("private-new").value = $("private-repeat").value = "";
+      progress("正在核對官方檔案並打包，請保持程式開啟…");
+      await startJob("personal_build", {sealed, confirm:true});
+    } catch(error) { progress(error.message || "打包失敗，請重新開啟新版程式。"); }
   }), "submit");
+  bind("private-download", () => exclusive(async()=>{
+    try {
+      const blob=await action("personal_download",{confirm:true});
+      download("WardLens-Private.zip","application/zip",blob);
+      setText("private-result","已請瀏覽器下載 WardLens-Private.zip，請按 Ctrl+J 確認。切勿上傳公開位置。");
+    } catch(error) { setText("private-result",error.message); }
+  }));
   bind("open-private", () => {
     setText("private-error",""); $("private-dialog").showModal(); $("private-password").focus();
   });
@@ -1022,6 +1172,20 @@
     if (!window.confirm("匯入將取代目前自訂模型與 prompt，確定繼續？")) return;
     await action("developer_save", {config}); closePreview(); await refreshState(); await openDeveloper(); notice("設定已匯入。", "success");
   }), "change");
+  bind("refresh-zdr",()=>exclusive(async()=>{
+    setText("zdr-status","正在連接 OpenRouter 取得 ZDR 目錄…");
+    try {await startJob("models",{zdr:true});} catch (error){setText("zdr-status",error.message);}
+  }));
+  bind("model-profile",fillModelChoices,"change");bind("model-family",fillModelChoices,"change");
+  bind("save-model",()=>exclusive(async()=>{
+    if (developerDirty) throw new Error("請先儲存開發者編輯器內的變更。");
+    const profile=$("model-profile").value, model=$("model-choice").value;
+    if(!model) throw new Error("請選擇模型。");
+    await action("pick_model",{profile,model});
+    closePreview();await refreshState();
+    if(developer) await openDeveloper();
+    setText("zdr-status","已套用 "+model+"。下次送出須重新預覽。");
+  }));
   bind("models-zdr", () => exclusive(() => startJob("models", {zdr: true})));
   bind("models-all", () => exclusive(() => startJob("models", {zdr: false})));
   bind("browser-probe", () => exclusive(() => startJob("browser_probe")));

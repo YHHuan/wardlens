@@ -28,9 +28,9 @@ _STATIC = {
     "/assets/markdown.js": ("markdown.js", "text/javascript; charset=utf-8"),
 }
 _ACTIONS = frozenset({
-    "login", "search", "select", "load", "logout", "draft", "prepare", "repair",
-    "generate", "cancel", "copy_prompt", "deidentify", "source_detail", "source_search", "trend_detail", "settings", "key_save", "key_delete",
-    "personal_build", "personal_get", "oauth", "connection", "developer_get", "developer_save", "models",
+    "login", "search", "annotate", "select", "load", "logout", "draft", "prepare", "repair",
+    "review_values", "generate", "cancel", "copy_prompt", "deidentify", "source_detail", "source_search", "trend_detail", "settings", "key_save", "key_delete",
+    "personal_build", "personal_get", "personal_download", "oauth", "connection", "developer_get", "developer_save", "models", "pick_model",
     "lock","unlock","activity","shift_enqueue","shift_cancel","shift_open","shift_todo","shift_done",
     "shift_preferences","shift_purge","shift_report",
     "browser_probe", "browser_prepare", "export", "close",
@@ -299,6 +299,12 @@ class _Handler(BaseHTTPRequestHandler):
         result = self.owner.controller.action(action, payload)
         if not isinstance(result, dict):
             raise TypeError("Controller action must return a dictionary")
+        if action == "personal_download":
+            data = result.get("archive")
+            if not isinstance(data, bytes) or not data.startswith(b"PK") or len(data)>64*1024*1024:
+                raise _RequestRejected(400, "InvalidArchive", "個人版檔案無法下載。")
+            self._send(200, data, "application/zip")
+            return
         self._json(200, {**result, "ok": True})
 
     def do_POST(self) -> None:  # noqa: N802

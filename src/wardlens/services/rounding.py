@@ -5,6 +5,7 @@ import re
 from collections import defaultdict
 from dataclasses import replace
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 
 from wardlens.models import EMR_TIMEZONE, PatientBundle, SourceRecord
 from wardlens.security.deidentify import clean_clinical_headers
@@ -28,17 +29,20 @@ _MEASURES = (
     ("MONO", "differential", ("monocyte", "monocytes")),
     ("EOS", "differential", ("eosinophil", "eosinophils")),
     ("BASO", "differential", ("basophil", "basophils")),
-    ("T", "vitals", ("temperature", "體溫")),
+    ("T", "vitals", ("temperature", "Temp", "BT", "體溫")),
     ("BP", "vitals", ("blood pressure", "血壓")),
     ("SBP", "vitals", ("收縮壓",)), ("DBP", "vitals", ("舒張壓",)),
-    ("HR", "vitals", ("P", "pulse", "heart rate", "心跳", "心率", "脈搏")),
-    ("RR", "vitals", ("R", "respiratory rate", "呼吸")),
-    ("SpO₂", "vitals", ("SpO2", "oxygen saturation", "血氧", "血氧飽和度")),
+    ("HR", "vitals", ("P", "PR", "pulse", "heart rate", "心跳", "心率", "脈搏")),
+    ("RR", "vitals", ("R", "respiratory rate", "呼吸", "呼吸次數", "呼吸速率")),
+    ("SpO₂", "vitals", ("SpO2", "oxygen saturation", "血氧", "血氧飽和度", "脈搏血氧飽和度", "血氧濃度")),
+    ("體重", "vitals", ("weight", "body weight", "BW", "B.W.", "WT")),
+    ("身高", "vitals", ("height", "body height", "BH")),
+    ("ANC", "differential", ("absolute neutrophil count", "嗜中性球絕對值")),
 )
 
 
 def _key(value: str) -> str:
-    return re.sub(r"[\s_：:]", "", value).casefold()
+    return re.sub(r"[\s_：:]", "", value.replace("／", "/")).casefold()
 
 
 _ALIASES = {
@@ -47,7 +51,12 @@ _ALIASES = {
     for alias in (label, *aliases)
 }
 _DATE_LABELS = {_key(item) for item in ("Date", "Datetime", "日期", "日期／時間", "採檢日期", "採檢時間", "量測時間", "檢驗日期", "檢驗時間", "報告日期", "報告時間", "Collection date", "Collection time", "Report date", "Report time")}
-_TIME_LABELS = {_key(item) for item in ("Time", "時間", "時分")}
+_DATE_LABELS.update(_key(item) for item in (
+    "Date/time", "日期時間", "測量日期", "測量時間", "量測日期", "記錄日期", "紀錄日期", "記錄時間",
+    "量測日期/時間", "測量日期/時間", "紀錄日期/時間", "記錄日期/時間", "測量日期及時間",
+    "紀錄時間", "測量日期時間", "量測日期時間", "採檢日期時間", "檢驗日期時間", "執行日期", "執行時間",
+))
+_TIME_LABELS = {_key(item) for item in ("Time", "時間", "時分", "時刻", "時間(HHMM)", "Time(HHMM)")}
 _NAME_LABELS = {_key(item) for item in ("Test", "Test name", "Name", "Item", "Analyte", "Analyte name", "項目", "項目名稱", "檢驗項目", "檢驗名稱")}
 _VALUE_LABELS = {_key(item) for item in ("Value", "Result", "結果", "數值", "檢驗值", "檢驗結果")}
 _UNIT_LABELS = {_key(item) for item in ("Unit", "Units", "單位")}
@@ -63,13 +72,34 @@ _IGNORE_LABELS = _DATE_LABELS | _TIME_LABELS | _NAME_LABELS | _UNIT_LABELS | _SP
 }
 _NUMBER = r"[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?"
 _VALUE = re.compile(rf"^\s*(?P<comparison>[<>≤≥]=?)?\s*(?P<number>{_NUMBER})(?:\s+(?P<suffix>.*))?\s*$")
-_UNIT = re.compile(r"^(?:%|°?[CF]|℃|℉|mmHg|bpm|kg|cm|/min|(?:10(?:\^|\*\*)?[369³⁶⁹]|[A-Za-zµμ]+)[/·][A-Za-zµμ\d³]+)$")
-_CLOCK = re.compile(r"^\d{1,2}:\d{2}(?::\d{2})?$")
+_UNIT = re.compile(r"^(?:%|％|°?[CF]|℃|℉|mmHg|bpm|kg|Kg|KG|公斤|cm|/min|次/分|次/min|(?:10(?:\^|\*\*)?[369³⁶⁹]|[A-Za-zµμ]+)[/·][A-Za-zµμ\d³]+)$")
+_EQUIVALENT = re.compile(rf"^({_NUMBER})\s*(.*)$")
+_CLOCK = re.compile(r"^(\d{1,2})[:：](\d{2})(?:[:：](\d{2}))?$")
+_COMPACT_CLOCK = re.compile(r"^(\d{1,2})(\d{2})(?:(\d{2}))?$")
+_MISSING = re.compile(r"[-‐–—－]*")
+_VITAL_SOURCES = {"vital_signs", "weight"}
+
+
+def _clock(value: str) -> str:
+    match = _CLOCK.fullmatch(value) or (
+        _COMPACT_CLOCK.fullmatch(value) if len(value) in {3, 4, 6} else None
+    )
+    if match and int(match[1]) < 24 and int(match[2]) < 60 and int(match[3] or 0) < 60:
+        return f"{match[1].zfill(2)}:{match[2]}" + (f":{match[3]}" if match[3] else "")
+    return ""
+
+
+def _date_clock(value: str) -> str:
+    # A compact clock is meaningful only next to an explicit date or in its own time column.
+    parts = value.split()
+    if len(parts) == 2 and (clock := _clock(parts[1])):
+        return parts[0] + " " + clock
+    return value
 
 
 def _parse_time(value: str) -> datetime | None:
     # No year inference for MM/DD, and no restoration of deidentified D± dates.
-    normalized = normalize_result_date(value.strip())
+    normalized = normalize_result_date(_date_clock(value.strip()))
     if not re.match(r"^\d{4}-\d{2}-\d{2}(?:$|[ T])", normalized):
         return None
     try:
@@ -80,7 +110,7 @@ def _parse_time(value: str) -> datetime | None:
 
 
 def _label_and_unit(raw: str) -> tuple[str, str, str, int]:
-    label, unit = raw.strip(), ""
+    label, unit = raw.strip().replace("（", "(").replace("）", ")"), ""
     bracket = re.fullmatch(r"(.+?)\s*[\[(]([^\])]+)[\])]", label)
     if bracket and _UNIT.fullmatch(bracket[2].strip()):
         label, unit = bracket[1].strip(), bracket[2].strip()
@@ -95,7 +125,9 @@ def _label_and_unit(raw: str) -> tuple[str, str, str, int]:
 def _point(label: str, unit: str, value: str, time: str, source_id: str, **metadata) -> dict:
     canonical, group, header_unit, order = _label_and_unit(label)
     unit = unit.strip() or header_unit
-    match = _VALUE.fullmatch(value)
+    # A tightly attached explicit unit is common in nursing tables ("97%", "62.5kg").
+    cell = re.sub(r"(?<=\d)(?=(?:[%％℃]|°C|kg|Kg|KG|公斤|mmHg|bpm|/min|次/分)$)", " ", value)
+    match = _VALUE.fullmatch(cell)
     number = None
     if match:
         suffix = (match["suffix"] or "").strip()
@@ -108,6 +140,11 @@ def _point(label: str, unit: str, value: str, time: str, source_id: str, **metad
             number = float(match["number"].replace(",", ""))
             if not float("-inf") < number < float("inf"):
                 number = None
+    if unit in {"Kg", "KG", "公斤"}:
+        unit = "kg"
+    elif unit == "％":
+        unit = "%"
+    time = _date_clock(time)
     parsed = _parse_time(time)
     precision = "unknown"
     if parsed:
@@ -144,6 +181,11 @@ def _date_rows(rows: list[list[str]], source_id: str, defaults: dict | None = No
         keys = [_key(cell) for cell in header]
         dates = [index for index, key in enumerate(keys) if key in _DATE_LABELS]
         if not dates:
+            # Some tables call the entire timestamp field "Time". Require
+            # evidence of a full calendar date, not a clock by itself.
+            dates = [i for i, key in enumerate(keys) if key in _TIME_LABELS
+                     and any(len(r) == len(header) and _parse_time(r[i]) for r in rows[header_index + 1:header_index + 5])]
+        if not dates or any(_parse_time(cell) for cell in header):
             continue
         # Prefer collection over reporting dates. A separate collection clock is
         # paired only with a date-only value, never with an already precise time.
@@ -169,10 +211,15 @@ def _date_rows(rows: list[list[str]], source_id: str, defaults: dict | None = No
                 continue
             if [_key(cell) for cell in row] == keys:
                 continue
-            time = row[date_column]
-            if (time_column is not None and _CLOCK.fullmatch(row[time_column])
-                    and _parse_time(time) and not re.search(r"\d:\d{2}", time)):
-                time += " " + row[time_column]
+            time = _date_clock(row[date_column])
+            if time_column is not None and _parse_time(time) and not re.search(r"\d:\d{2}", time):
+                raw_clock = row[time_column]
+                if clock := _clock(raw_clock):
+                    time += " " + clock
+                elif raw_clock and not _MISSING.fullmatch(raw_clock):
+                    # A malformed clock must not silently become a midnight point.
+                    warnings.append("日期旁的時間格式未辨識，保留於時間未明資料，請核對原表。")
+                    time += " " + raw_clock
             metadata = _metadata(header, row, defaults)
             metadata["time_basis"] = _time_basis(header[date_column])
             if name_column is not None and value_column is not None:
@@ -210,8 +257,9 @@ def _date_columns(rows: list[list[str]], source_id: str, defaults: dict | None =
         data_index = header_index + 1
         if data_index < len(rows) and len(rows[data_index]) == len(header):
             clock_row = rows[data_index]
-            if known_dates and all(_CLOCK.fullmatch(clock_row[index]) for index in known_dates):
-                dates = {index: time + (" " + clock_row[index] if _CLOCK.fullmatch(clock_row[index]) else "")
+            if (known_dates and _key(clock_row[name_column]) in _NAME_LABELS | _TIME_LABELS | {""}
+                    and all(_clock(clock_row[index]) for index in known_dates)):
+                dates = {index: time + (" " + _clock(clock_row[index]) if _clock(clock_row[index]) else "")
                          for index, time in dates.items()}
                 data_index += 1
         points: list[dict] = []
@@ -243,13 +291,42 @@ def _span(points: list[dict]) -> str:
     return f"跨 {amount:.1f}".removesuffix(".0") + f" {unit}"
 
 
+def _comparison_key(item: dict):
+    # A displayed unit or trailing decimal zero does not imply a distinct
+    # measurement. Decimal text avoids rounding distinct large values together.
+    if item["numeric"] is not None:
+        match = _EQUIVALENT.fullmatch(item["value"])
+        if match and match[2] in {"", item["unit"]}:
+            try:
+                return Decimal(match[1].replace(",", ""))
+            except InvalidOperation:
+                pass
+    return item["value"]
+
+
 def _series(points: list[dict]) -> list[dict]:
     groups: dict[tuple[str, ...], list[dict]] = defaultdict(list)
+    populated_panels = {
+        (p["source_id"], p["timestamp"]) for p in points
+        if p.get("panel") and p["timestamp"] and not _MISSING.fullmatch(p["value"])
+    }
     for point in points:
         if point["label"] and _key(point["label"]) not in _IGNORE_LABELS:
             groups[tuple(point[key] for key in ("label", "unit", "specimen", "method", "time_basis"))].append(point)
     output = []
     for (label, unit, specimen, method, time_basis), items in groups.items():
+        # A split panel often has one analyte per row and dashes in other
+        # columns. Never let those empty cells contradict an actual measurement.
+        populated_times = {p["timestamp"] for p in items if p["timestamp"] and not _MISSING.fullmatch(p["value"])}
+        kept = [p for p in items if not (
+            p.get("panel") and _MISSING.fullmatch(p["value"]) and (
+                p["timestamp"] in populated_times or (p["source_id"], p["timestamp"]) in populated_panels
+            )
+        )]
+        missing_count = len(items) - len(kept)
+        if not kept:
+            continue
+        items = kept
         # Unknown observations remain available, but never become a latest value
         # or displace known observations from the compact chronological preview.
         known = sorted((item for item in items if item["timestamp"]),
@@ -257,10 +334,10 @@ def _series(points: list[dict]) -> list[dict]:
         unknown = [item for item in items if not item["timestamp"]]
         items = known + unknown
         numeric = all(item["numeric"] is not None for item in items)
-        collisions: dict[str, set[str]] = defaultdict(set)
+        collisions: dict[str, set] = defaultdict(set)
         for item in items:
             if item["timestamp"]:
-                collisions[item["timestamp"]].add(item["value"])
+                collisions[item["timestamp"]].add(_comparison_key(item))
         conflict = any(len(values) > 1 for values in collisions.values())
         by_day: dict = defaultdict(list)
         for item in known:
@@ -272,10 +349,12 @@ def _series(points: list[dict]) -> list[dict]:
             and any(item["time_precision"] != "day" for item in observations)
         }
         ambiguous_latest_days = {
-            day for day in mixed_precision_days if len({item["value"] for item in by_day[day]}) > 1
+            day for day in mixed_precision_days if len({_comparison_key(item) for item in by_day[day]}) > 1
         }
         has_time_conflict = conflict or bool(mixed_precision_days)
         notes = [f"已知時間 {len(known)} 筆／未知時間 {len(unknown)} 筆"]
+        if missing_count:
+            notes.append(f"略過分列中的 {missing_count} 個空值，原表可核對")
         if time_basis == "report":
             notes.append("按報告時間排列；不代表採檢時間")
         if not unit:
@@ -294,11 +373,24 @@ def _series(points: list[dict]) -> list[dict]:
             notes.append(f"先顯示最近 5／{len(known)} 筆已知時間資料，完整資料可展開")
         values = [{key: item[key] for key in ("value", "time", "source_id", "timestamp", "time_precision", "numeric", "reference")} for item in items]
         known_values, unknown_values = values[:len(known)], values[len(known):]
-        latest = known_values[-1] if known_values else None
+        latest = next((v for v, p in zip(reversed(known_values), reversed(known), strict=True)
+                       if not (p.get("panel") and _MISSING.fullmatch(p["value"]))), None)
+        tied = []
+        if latest and latest is not known_values[-1]:
+            notes.append("較新列無結果，顯示最近有值的時間")
         latest_day = datetime.fromisoformat(latest["timestamp"]).astimezone(EMR_TIMEZONE).date() if latest else None
         if latest and (len(collisions[latest["timestamp"]]) > 1 or latest_day in ambiguous_latest_days):
-            # A tied timestamp with conflicting results cannot identify one
-            # current value. Keep both original results in the source details.
+            # Retain distinct observations for explicit review. Never select a
+            # single "latest" from ambiguous observations on the same day.
+            by_value = {}
+            for value, observation in zip(known_values, known, strict=True):
+                if latest_day in ambiguous_latest_days:
+                    same_window = datetime.fromisoformat(value["timestamp"]).astimezone(EMR_TIMEZONE).date() == latest_day
+                else:
+                    same_window = value["timestamp"] == latest["timestamp"]
+                if same_window:
+                    by_value.setdefault(_comparison_key(observation), value)
+            tied = list(by_value.values())
             latest = None
         span = _span(known)
         if mixed_precision_days:
@@ -312,10 +404,12 @@ def _series(points: list[dict]) -> list[dict]:
             "reference": " / ".join(dict.fromkeys(item["reference"] for item in items if item["reference"])),
             "values": known_values[-5:], "all_values": values, "point_count": len(values),
             "latest_known": latest, "unknown_values": unknown_values,
+            "latest_conflicts": tied[:5], "latest_conflicts_count": len(tied),
+            "missing_count": missing_count,
             "chronology_complete": not unknown and not has_time_conflict,
             "has_time_conflict": has_time_conflict,
             "span": span, "note": "；".join(notes),
-            "chartable": bool(unit and not unknown and numeric and len(items) > 1 and not has_time_conflict),
+            "chartable": bool(unit and not unknown and numeric and len(collisions) > 1 and not has_time_conflict),
             "_order": items[0]["order"],
         })
     output.sort(key=lambda item: (item["_order"], item["label"], item["unit"]))
@@ -409,8 +503,8 @@ def _report_defaults(text: str, record: SourceRecord) -> tuple[dict, str]:
         if key in _DATE_LABELS and _time_basis(label) == "collection":
             if _parse_time(value):
                 times.add(value)
-            elif _CLOCK.fullmatch(value):
-                clocks.add(value)
+            elif _clock(value):
+                clocks.add(_clock(value))
     # Do not arbitrarily choose between multiple conflicting specimen/time headers.
     metadata = {field: next(iter(values)) if len(values) == 1 else " | ".join(sorted(values))
                 for field, values in fields.items()}
@@ -468,7 +562,7 @@ def build_rounding_view(bundle: PatientBundle, *, include_content: bool = True) 
         cleaned = cleaned_records[len(sources) - 1].content
         if record.source_type in {"medication", "medications"}:
             medications.extend(line.strip() for line in cleaned.splitlines() if line.strip())
-        if not (record.source_type.startswith("lab_") or record.source_type in {"vital_signs", "report"}):
+        if not (record.source_type.startswith("lab_") or record.source_type in _VITAL_SOURCES | {"report"}):
             continue
         defaults, fallback_time = _report_defaults("", record)
         points, table_warnings = [], []
@@ -498,7 +592,14 @@ def build_rounding_view(bundle: PatientBundle, *, include_content: bool = True) 
             warnings.append(f"{record.title}：未辨識可靠的日期／數值表格，完整內容保留於來源。")
         if TRUNCATION_MARKER in record.content:
             warnings.append(f"{record.title}：原始資料已截短，不能視為完整趨勢。")
-        (vital_signs if record.source_type == "vital_signs" else laboratory).extend(points)
+        for point in points:
+            # A dash on a qualitative test (e.g. urine testing) can be a finding.
+            # Only numeric bedside and chemistry/CBC panels use placeholder handling.
+            point["panel"] = record.source_type in _VITAL_SOURCES | {"lab_cbc", "lab_chemistry", "lab_dchm"} and (
+                point["group"] in {"vitals", "cbc", "chemistry", "differential"}
+                and point["specimen"].casefold() in {"", "blood", "serum", "plasma", "血液", "血清", "血漿"}
+            )
+        (vital_signs if record.source_type in _VITAL_SOURCES else laboratory).extend(points)
     if len(medications) > 12:
         warnings.append("用藥先顯示前 12 行，請展開來源核對完整處方與狀態。")
     return {

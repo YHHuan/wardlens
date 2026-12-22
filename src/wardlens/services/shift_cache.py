@@ -37,14 +37,15 @@ _UNITS = {
     "Cr": {"mg/dL", "µmol/L", "μmol/L", "umol/L"},
     "CRP": {"mg/dL", "mg/L"},
     "T": {"°C", "℃", "C", "°F", "℉", "F"},
-    "HR": {"bpm", "/min"},
+    "HR": {"bpm", "/min", "次/分", "次/min"},
     "BP": {"mmHg"},
     "SBP": {"mmHg"},
     "DBP": {"mmHg"},
-    "RR": {"/min", "bpm"},
+    "RR": {"/min", "bpm", "次/分", "次/min"},
+    "體重": {"kg"},
     "SpO₂": {"%"},
 }
-_VITALS = {"T", "BP", "SBP", "DBP", "HR", "RR", "SpO₂"}
+_VITALS = {"T", "BP", "SBP", "DBP", "HR", "RR", "SpO₂", "體重"}
 
 
 class _Blob(ctypes.Structure):
@@ -140,6 +141,14 @@ def _values(view: dict) -> list[dict]:
         # Never persist the original cell (which may include a note or identifier).
         # Keep only a plain decimal value, preserving significant trailing zeroes.
         value = point["value"].strip()
+        # Permit a unit printed in the numeric cell only when it matches
+        # the parsed, allowlisted unit. No notes, flags or patient text pass.
+        for suffix in (
+            {"kg", "公斤", "Kg", "KG"} if unit == "kg" else {"%", "％"} if unit == "%" else {unit}
+        ):
+            if value.endswith(suffix):
+                value = value.removesuffix(suffix).strip()
+                break
         if label == "BP":
             if not re.fullmatch(r"[0-9]{1,3}/[0-9]{1,3}", value):
                 continue
@@ -171,6 +180,7 @@ class ShiftCache:
     """One bounded file. Reading never extends its lifetime; errors are cache misses."""
 
     def __init__(self, enabled: bool = False):
+        self.save_status = ""
         self._path = _location()
         self.available = enabled is True and self._path is not None
         if self.available:
@@ -225,23 +235,29 @@ class ShiftCache:
 
     def save(self, operator: str, bundle: PatientBundle) -> bool:
         """Save only unambiguous numeric observations from a revalidated encounter."""
-        if not self.available or not _usable(bundle.fetched_at):
+        self.save_status = "cache_unavailable"
+        if not self.available:
+            return False
+        self.save_status = "cache_scope"
+        if not _usable(bundle.fetched_at):
             return False
         scope = _scope(operator, bundle.patient)
         if not scope or bundle.coverage.get("cancelled"):
             return False
         try:
+            self.save_status = "cache_io_error"
             # Derive directly from this encounter. Never reuse a view belonging
             # to another selection or infer a CBC from a narrative report.
             records = [
                 r
                 for r in bundle.records
-                if r.source_type == "vital_signs" or r.source_type.startswith("lab_")
+                if r.source_type in {"vital_signs", "weight"} or r.source_type.startswith("lab_")
             ]
             values = _values(
                 build_rounding_view(replace(bundle, records=records), include_content=False)
             )
             if not values:
+                self.save_status = "cache_no_values"
                 return False
             record = {
                 "fetched_at": bundle.fetched_at.astimezone(EMR_TIMEZONE).isoformat(),
@@ -254,6 +270,7 @@ class ShiftCache:
                     if not hmac.compare_digest(e["tag"], _tag(scope, e["record"]))
                 ]
                 self._write([*others, {"tag": _tag(scope, record), "record": record}])
+            self.save_status = "cache_saved"
             return True
         except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
             return False

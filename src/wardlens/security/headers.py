@@ -25,6 +25,10 @@ _IDENTITY_LABELS = (
     "緊急聯絡人", "家屬姓名", "主治醫師", "住院醫師", "開單醫師", "申請醫師", "採檢者",
     "送檢醫師", "檢驗醫師", "報告醫師", "報告人員", "報告者", "簽核醫師", "審核醫師",
     "檢驗師", "醫檢師", "判讀醫師", "醫師姓名", "醫師", "護理師", "護理人員",
+    "技師", "技師姓名", "醫事檢驗師", "檢驗技師", "放射技師", "檢驗人員", "檢驗者", "執行人員",
+    "開單者", "開單人員", "開單人", "開立醫師", "開單醫師姓名", "開單醫師燈號", "醫師燈號",
+    "申請人", "送檢者", "驗證者", "覆核者", "核發人員", "檢驗單號", "申請號碼", "申請號",
+    "檢查單號", "醫令序號", "住院序號", "住院編號",
     "檢體編號", "檢體號碼", "檢體號", "標本編號", "標本號", "報告編號", "報告號碼",
     "報告號", "申請單號", "申請單編號", "醫令單號", "醫令編號", "申請序號", "流水號",
     "就醫序號", "住院號", "病床號", "病床", "床位", "床號", "病房", "護理站",
@@ -37,6 +41,10 @@ _IDENTITY_LABELS = (
     "identity number", "id number", "telephone", "phone number", "phone", "mobile", "email",
     "e-mail", "contact person", "emergency contact", "next of kin", "attending physician",
     "ordering physician", "referring physician", "reporting physician", "requesting physician",
+    "ordered by", "requested by", "performed by", "orderer", "ordering provider", "ordering doctor",
+    "tech", "lab tech", "medical technologist", "technologist name", "technician name",
+    "REQ", "REQ no", "REQ no.", "REQ number", "REQ id", "REQNO", "REQ_ID",
+    "requisition number", "requisition no", "requisition no.", "requisition id",
     "physician name", "physician", "doctor", "reported by", "verified by", "approved by",
     "collected by", "technologist", "technician", "nurse", "specimen number", "specimen no.",
     "specimen no", "specimen id", "sample number", "sample no.", "sample no", "sample id",
@@ -54,12 +62,14 @@ _CLINICAL_LABELS = (
     "result", "value", "unit", "units", "reference range", "reference", "method", "status",
     "collected at", "collection date", "collection time", "collected", "reported at",
     "report date", "report time", "reported", "received at", "received", "date", "time",
+    "order date", "order time", "requested at", "performed at", "urine routine",
     "diagnosis", "impression", "findings", "interpretation", "comment", "comments", "dose",
     "route", "frequency", "WBC", "Hb", "Hgb", "PLT", "Na", "K", "Cl", "CRP", "Cr",
     "creatinine", "PBG", "ALA", "porphobilinogen", "porphyrins", "年齡", "年紀", "性別",
     "檢驗項目", "檢查項目", "檢驗名稱", "檢查名稱", "報告名稱", "檢體種類", "檢體別",
     "檢體", "標本種類", "標本", "檢驗結果", "結果", "數值", "單位", "參考值", "參考區間",
     "方法", "檢驗方法", "採檢日期", "採檢時間", "收件日期", "收件時間", "報告日期", "報告時間",
+    "開單日期", "開單時間", "檢查日期", "檢查時間", "檢驗日期", "檢驗時間", "送檢日期", "送檢時間",
     "日期", "時間", "診斷", "結論", "備註", "劑量", "給藥途徑", "頻率",
 )
 
@@ -89,8 +99,13 @@ _CLINICAL_BOUNDARY = re.compile(
 _CELL_SEPARATOR = re.compile(r"\t|[|｜;；]")
 _PRIVATE_URL = re.compile(
     r"https?://[^\s<>\"']*[?&](?:histno|hisid|phistnum|adistno|caseno|mrn|patient_?id|"
-    r"accession(?:_?(?:no|id))?|specimen_?(?:no|id)|report_?(?:no|id))=[^\s<>\"']+",
+    r"req(?:_?(?:no|id))?|accession(?:_?(?:no|id))?|specimen_?(?:no|id)|report_?(?:no|id))=[^\s<>\"']+",
     re.IGNORECASE,
+)
+# Some exports display a compact prefixed requisition identifier without
+# punctuation. Do not treat prose, times, clinical dates or bare numbers as IDs.
+_REQ_CODE = re.compile(
+    r"(?<![\w])REQ(?:[ ]*(?:NO\.?|ID))?[ -]*[0-9]{5,18}(?![\w./:-])", re.IGNORECASE,
 )
 
 
@@ -120,10 +135,15 @@ def _drop_columns(
     # Remove each consecutive run with one adjacent delimiter. Keeping an empty
     # identifier column would make the clinical table misleading after cleanup.
     for index in sorted(indices):
-        start, end = cells[index]
-        if index + 1 < len(cells):
+        if index - 1 in indices:
+            continue
+        last = index
+        while last + 1 in indices:
+            last += 1
+        start, end = cells[index][0], cells[last][1]
+        if last + 1 < len(cells):
             end += 1
-        elif index > 0 and index - 1 not in indices:
+        elif index > 0:
             start -= 1
         spans.append(HeaderSpan(offset + start, offset + min(end, len(line))))
     return spans
@@ -234,6 +254,7 @@ def identifier_spans(text: str) -> tuple[HeaderSpan, ...]:
                         spans.append(HeaderSpan(offset + match.start(), offsets[i + 1] + len(value)))
 
     spans.extend(HeaderSpan(match.start(), match.end(), "identifier_in_url") for match in _PRIVATE_URL.finditer(text))
+    spans.extend(HeaderSpan(match.start(), match.end()) for match in _REQ_CODE.finditer(text))
     return _merged(spans)
 
 

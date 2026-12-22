@@ -1011,7 +1011,7 @@ class VGHReadOnlyAdapter:
                     source_record_id=sha256(canonical_url(page.url).encode()).hexdigest()[:20],
                     observed_at=when,
                     observed_precision=precision,
-                    status="status_unverified",
+                    status=self._report_stage(content),
                 )
                 self._add_checked_record(bundle, record)
                 coverage["report_loaded"] += 1
@@ -1041,6 +1041,34 @@ class VGHReadOnlyAdapter:
             f"失敗 {coverage['report_failed']} 份、無法追蹤 {coverage['report_skipped']} 列。"
             "只涵蓋目前頁面可發現的項目；未載入／未列出不等於沒有報告，final／pending 需核對原文。"
         )
+
+    @staticmethod
+    def _report_stage(content: str) -> str:
+        """Use explicit report-stage fields only; never infer results or ordering."""
+        stages = {
+            "preliminary": "preliminary",
+            "prelim": "preliminary",
+            "初報": "preliminary",
+            "初步報告": "preliminary",
+            "暫報": "preliminary",
+            "final": "final",
+            "終報": "final",
+            "最終報告": "final",
+            "正式報告": "final",
+            "pending": "pending",
+            "待報": "pending",
+            "待報告": "pending",
+        }
+        values = set()
+        for line in content.splitlines():
+            match = re.fullmatch(
+                r"(?:report[ ]+status|報告狀態|報告階段)[ :：\t]+([^\t:：]+)",
+                line.strip(),
+                re.I,
+            )
+            if match:
+                values.add(stages.get(match[1].strip().lower(), "status_unverified"))
+        return next(iter(values)) if len(values) == 1 else "status_unverified"
 
     def _fetch_record(
         self,

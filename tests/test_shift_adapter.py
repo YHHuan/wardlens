@@ -258,3 +258,19 @@ def test_server_falls_back_to_unrelated_year(adapter):
     assert not annual.records_of("lab_cbc", "lab_chemistry")
     assert not annual.coverage["lab_categories_complete"]
     assert any("未能核對指定年度" in warning for warning in annual.warnings)
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("Report status: Preliminary\nNo growth to date", "preliminary"),
+        ("報告狀態\t終報\nNo growth", "final"),
+        ("報告階段：待報", "pending"),
+        ("No growth to date", "status_unverified"),
+        ("No growth, final status not available.", "status_unverified"),
+        ("Report status: Preliminary\nReport status: Final", "status_unverified"),
+        ("Report status: Not final", "status_unverified"),
+    ],
+)
+def test_culture_stage_needs_an_explicit_unambiguous_header(text, expected):
+    assert VGHReadOnlyAdapter._report_stage(text) == expected

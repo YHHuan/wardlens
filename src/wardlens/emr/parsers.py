@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from hashlib import sha256
-from urllib.parse import parse_qs, urljoin, urlparse
+from urllib.parse import parse_qsl, urljoin, urlparse
 
 from bs4 import BeautifulSoup, Tag
 
@@ -89,12 +89,20 @@ class PatientListParser:
                 warnings.append("有一列無法辨識病歷號，已略過。")
                 continue
             name = self._value(cells, header_map, ("姓名", "病人姓名", "name"))
-            ward = self._value(cells, header_map, ("病房", "護理站", "ward"))
-            bed = self._value(cells, header_map, ("床號", "病床", "bed"))
+            ward = self._exact(cells, header_map, ("病房", "病房號", "護理站", "ward", "wd"))
+            bed = self._exact(cells, header_map, ("床號", "病床號", "病床", "bed", "bedno"))
+            combined = self._exact(
+                cells, header_map, ("病房床號", "病房病床號", "wardbed", "病房/床號")
+            )
+            if not bed and not ward:
+                bed = combined or self._legacy_bed(cells)
+            # Only split explicitly separated locations. A bare numeric value
+            # could be a bed, ward or identifier, never infer a missing ward.
+            pair = re.fullmatch(r"([A-Za-z0-9]+)\s*[- /]\s*([A-Za-z0-9]+)", bed)
+            if pair and (not ward or ward == pair[1]):
+                ward, bed = pair.groups()
             age = self._value(cells, header_map, ("年齡", "age"))
             sex = self._value(cells, header_map, ("性別", "sex"))
-            if not bed and cells:
-                bed = self._legacy_bed(cells)
             patients.append(
                 PatientSummary(
                     histno=histno,
@@ -136,30 +144,41 @@ class PatientListParser:
         cells: list[str],
         header_map: dict[str, int],
     ) -> tuple[str, str]:
-        histno = ""
-        case_no = ""
+        # A number from an arbitrary cell may be a phone, date or admission.
+        # Require a labelled column or a link carrying an explicit patient key.
+        charts: set[str] = set()
+        cases: set[str] = set()
+        chart_cell = self._exact(
+            cells, header_map, ("病歷號", "病歷號碼", "病歷編號", "histno", "chartno", "mrn")
+        )
+        if chart_cell:
+            charts.add(chart_cell.strip())
+        case_cell = self._exact(
+            cells, header_map, ("住院序號", "住院號", "住院號碼", "住院編號", "caseno", "adicase")
+        )
+        if case_cell:
+            cases.add(case_cell)
         for anchor in row.find_all("a", href=True):
-            query = parse_qs(urlparse(anchor["href"]).query)
-            for key in self._histno_keys:
-                value = query.get(key)
-                if value and re.fullmatch(r"\d{5,12}", value[0]):
-                    histno = value[0]
-                    break
-            for key in ("caseno", "adicase"):
-                value = query.get(key)
-                if value and re.fullmatch(r"[A-Za-z0-9-]{4,24}", value[0]):
-                    case_no = value[0]
-            if histno:
-                break
-
-        if not histno:
-            histno = self._value(cells, header_map, ("病歷號", "病歷編號", "histno", "chartno"))
-            histno = re.sub(r"\D", "", histno)
-        if not histno:
-            candidates = [re.sub(r"\D", "", cell) for cell in cells]
-            candidates = [value for value in candidates if 6 <= len(value) <= 10]
-            histno = candidates[0] if candidates else ""
+            for key, value in parse_qsl(urlparse(anchor["href"]).query):
+                if key.lower() in self._histno_keys:
+                    charts.add(value)
+                elif key.lower() in ("caseno", "adicase", "case"):
+                    cases.add(value)
+        if len(charts) != 1 or len(cases) > 1:
+            return "", ""
+        histno = charts.pop()
+        case_no = cases.pop() if cases else ""
+        if not re.fullmatch(r"\d{5,12}", histno):
+            return "", ""
+        if case_no and not re.fullmatch(r"[A-Za-z0-9-]{4,24}", case_no):
+            return "", ""
         return histno, case_no
+
+    @staticmethod
+    def _exact(cells: list[str], headers: dict[str, int], keys: tuple[str, ...]) -> str:
+        return next(
+            (cells[headers[k]] for k in keys if k in headers and headers[k] < len(cells)), ""
+        )
 
     def _value(
         self,

@@ -8,7 +8,7 @@ import pytest
 import requests
 from bs4 import BeautifulSoup
 
-from wardlens.emr.base import IncompleteFetchError, LoginError
+from wardlens.emr.base import IncompleteFetchError, InterfaceChangedError, LoginError
 from wardlens.emr.parsers import PatientListParser
 from wardlens.emr.vgh import VGHReadOnlyAdapter
 from wardlens.models import EMR_TIMEZONE, PatientSummary
@@ -35,6 +35,7 @@ class FakeHospital(requests.Session):
         self.patients = [PATIENT]
         self.options = ["CASE0001"]
         self.timeout_action = ""
+        self.context_header = "病歷號：90000123"
         self.vitals_header = ""
         self.rejected_action = ""
         self.timeout_count = 0
@@ -57,7 +58,7 @@ class FakeHospital(requests.Session):
         elif action == "findPatient":
             html = roster(*self.patients)
         elif action == "findEmr":
-            html = "病歷號：90000123"
+            html = self.context_header
         elif action == "findPba":
             html = "<table><tr><td>synthetic profile</td></tr></table>"
         elif action == "findPbv":
@@ -274,3 +275,18 @@ def test_server_falls_back_to_unrelated_year(adapter):
 )
 def test_culture_stage_needs_an_explicit_unambiguous_header(text, expected):
     assert VGHReadOnlyAdapter._report_stage(text) == expected
+
+
+def test_missing_case_resolution_rechecks_context_header(adapter):
+    missing = replace(PATIENT, case_no="")
+    adapter.session.patients = [missing]
+    adapter.session.context_header += " 住院序號：OTHER999"
+    with pytest.raises(InterfaceChangedError):
+        adapter.fetch_shift(missing)
+    assert "findTpr" not in [row[0] for row in adapter.session.calls]
+
+
+def test_staff_name_never_used_as_patient_name():
+    html = roster(PATIENT).replace("<th>姓名</th>", "<th>主治醫師姓名</th>")
+    p = PatientListParser().parse(html, "https://web9.vghtpe.gov.tw/list").patients[0]
+    assert p.name == ""

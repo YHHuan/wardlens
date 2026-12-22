@@ -1227,14 +1227,20 @@ class VGHReadOnlyAdapter:
         soup = BeautifulSoup(context.text, "html.parser")
         if not clean_text(soup.get_text(" ", strip=True)):
             raise IncompleteFetchError("病人 context 頁為空，已停止載入。")
+        # Check the chart before probing any secondary selector, then check the
+        # resolved encounter as well, even when the original row lacked a case.
+        patient = replace(patient, case_no=current.case_no or patient.case_no)
         self._assert_identity(soup, context.url, patient)
         case_no = current.case_no or self._resolve_case_no(patient, budget)
         if patient.case_no and patient.case_no != case_no:
             raise IncompleteFetchError("無法再次核對住院序號，請更新名單。")
         if not case_no and shift:
             raise IncompleteFetchError("無法唯一核對本次住院，未進入背景讀取。")
+        if case_no and not patient.case_no:
+            patient = replace(patient, case_no=case_no)
+            self._assert_identity(soup, context.url, patient)
         self._observe_lab_categories(soup, context.url, patient)
-        return replace(patient, case_no=case_no)
+        return patient
 
     def _resolve_case_no(self, patient: PatientSummary, budget: _RequestBudget) -> str:
         budget.consume()
@@ -1249,6 +1255,8 @@ class VGHReadOnlyAdapter:
                 if key.lower() in {"histno", "hisid"} and value != patient.histno:
                     return ""
                 if key.lower() in {"caseno", "case", "adicase"}:
+                    if re.search(r"已出院|結案|discharged", option.get_text(" ", strip=True), re.I):
+                        return ""
                     if not re.fullmatch(r"[A-Za-z0-9-]{4,24}", value):
                         return ""
                     candidates.add(value)

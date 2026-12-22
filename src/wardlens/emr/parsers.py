@@ -88,14 +88,18 @@ class PatientListParser:
             if not histno:
                 warnings.append("有一列無法辨識病歷號，已略過。")
                 continue
-            name = self._value(cells, header_map, ("姓名", "病人姓名", "name"))
-            ward = self._exact(cells, header_map, ("病房", "病房號", "護理站", "ward", "wd"))
+            name = self._exact(
+                cells, header_map, ("病人姓名", "患者姓名", "姓名", "patientname", "name")
+            )
+            ward = self._exact(
+                cells, header_map, ("病房", "病房號", "病房別", "護理站", "ward", "wardno", "wd")
+            )
             bed = self._exact(cells, header_map, ("床號", "病床號", "病床", "bed", "bedno"))
             combined = self._exact(
-                cells, header_map, ("病房床號", "病房病床號", "wardbed", "病房/床號")
+                cells, header_map, ("病房床號", "病房病床號", "wardbed", "病房/床號", "病房／床號")
             )
             if not bed and not ward:
-                bed = combined or self._legacy_bed(cells)
+                bed = combined
             # Only split explicitly separated locations. A bare numeric value
             # could be a bed, ward or identifier, never infer a missing ward.
             pair = re.fullmatch(r"([A-Za-z0-9]+)\s*[- /]\s*([A-Za-z0-9]+)", bed)
@@ -193,13 +197,6 @@ class PatientListParser:
             ):
                 if index < len(cells):
                     return cells[index]
-        return ""
-
-    @staticmethod
-    def _legacy_bed(cells: list[str]) -> str:
-        for cell in cells[:3]:
-            if re.fullmatch(r"[A-Za-z]?\d{1,4}[- ]?\d{0,3}", cell):
-                return cell
         return ""
 
     @staticmethod

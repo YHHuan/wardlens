@@ -106,6 +106,8 @@ def run_vgh_adapter_self_test() -> None:
     pages = {
         "findPatient": "<table id='patlist'><tr><th>病歷號</th><th>住院序號</th><th>病房</th><th>床號</th></tr><tr><td>90000001</td><td>SYNTH001</td><td>D101</td><td>01</td></tr></table>",
         "findEmr": "<div>Synthetic patient context</div>",
+        "findVts": "<table><tr><th>日期</th><th>體重 kg</th></tr><tr><td>2026/10/16</td><td>63</td></tr></table>",
+        "findTrt": "<a href='?action=findTrt&histno=90000001&caseno=SYNTH001&admdt=20261016&psect=TEST'>Synthetic</a>",
         "findPba": "<table><tr><td>Birth date</td><td>039/01/02</td></tr></table>",
         "findAdm": "<a title='admnote' href='?action=admissionDetail&caseno=SYNTH001'>Note</a>",
         "admissionDetail": "<pre>115/10/16 Synthetic admission note</pre>",
@@ -120,6 +122,8 @@ def run_vgh_adapter_self_test() -> None:
 
     def offline_page(url: str) -> _FetchedPage:
         action = parse_qs(urlparse(url).query).get("action", [""])[0]
+        if action=="findTrt" and "caseno=" in url:
+            return _FetchedPage("<table><tr><th>治療處置</th></tr><tr><td>PICC</td></tr></table>",url)
         if action not in pages:
             raise RuntimeError("The offline adapter self-test requested an unknown fixture.")
         return _FetchedPage(pages[action], url)
@@ -140,6 +144,8 @@ def run_vgh_adapter_self_test() -> None:
             "progress_note",
             "medication",
             "vital_signs",
+            "treatment",
+            "weight",
             "lab_chemistry",
             "lab_cbc",
             "report_index",

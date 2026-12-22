@@ -1,0 +1,1640 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+  />
+  <title>WardLens ｜ 本班工作台 · 離線示範</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      color: #182e38;
+      background: #fcfdfc;
+      font:
+        15px/1.55 "Segoe UI",
+        "Microsoft JhengHei",
+        "Noto Sans CJK TC",
+        sans-serif;
+      --teal: #076c62;
+      --muted: #577078;
+      --line: #dce5e4;
+      --pale: #e0f2ed;
+    }
+    button,
+    textarea,
+    select {
+      font: inherit;
+      color: inherit;
+    }
+    button,
+    select {
+      cursor: pointer;
+      background: none;
+      border: 0;
+      border-radius: 10px;
+      padding: 9px 12px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      font-weight: 600;
+    }
+    button:hover,
+    select:hover {
+      background: #e3eeea;
+    }
+    button:focus-visible,
+    select:focus-visible,
+    summary:focus-visible {
+      outline: 3px solid #2b998f;
+      outline-offset: 2px;
+    }
+    button:disabled {
+      opacity: 0.45;
+      cursor: default;
+    }
+    svg {
+      vertical-align: middle;
+    }
+    svg.i {
+      width: 19px;
+      height: 19px;
+      flex: none;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.8;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    h1,
+    h2,
+    h3,
+    p {
+      margin: 0;
+    }
+    small,
+    .sub {
+      font-size: 13px;
+      color: var(--muted);
+      font-weight: 400;
+    }
+    .row {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+    }
+    .spread {
+      justify-content: space-between;
+    }
+    .grow {
+      flex: 1;
+    }
+    .primary {
+      color: #fff;
+      background: var(--teal);
+    }
+    .primary:hover {
+      background: #07554f;
+    }
+    .outline {
+      background: white;
+      border: 1px solid var(--line);
+    }
+    .accent {
+      color: var(--teal);
+    }
+    [hidden] {
+      display: none !important;
+    }
+    aside {
+      position: fixed;
+      inset: 0 auto 0 0;
+      width: 270px;
+      display: flex;
+      flex-direction: column;
+      background: #f0f5f3;
+      border-right: 1px solid var(--line);
+      padding: 22px 15px 16px;
+      z-index: 4;
+    }
+    .brand {
+      font: bold 23px Arial;
+      letter-spacing: -0.9px;
+      padding: 2px 9px 26px;
+      gap: 9px;
+    }
+    .brand svg {
+      width: 34px;
+      height: 34px;
+    }
+    aside h3 {
+      font-size: 13px;
+      color: var(--muted);
+      padding: 24px 10px 8px;
+    }
+    .scroll {
+      overflow: auto;
+      flex: 1;
+    }
+    .job {
+      padding: 12px 10px;
+      text-align: left;
+      display: block;
+      width: 100%;
+      margin-bottom: 3px;
+      border: 1px solid transparent;
+    }
+    .job.active {
+      background: #fff;
+      border-color: #d7e5e0;
+      box-shadow: 0 2px 4px #132c2406;
+    }
+    .job span:first-child {
+      font-size: 14px;
+    }
+    .job small {
+      display: block;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      overflow: hidden;
+      margin-top: 3px;
+    }
+    .badge {
+      font-weight: 600;
+      font-size: 12px;
+      padding: 3px 8px;
+      color: #066960;
+      background: #dff2eb;
+      border-radius: 7px;
+      white-space: nowrap;
+    }
+    .warn {
+      background: #fff0d9;
+      color: #91520e;
+    }
+    .running {
+      background: #e4eafa;
+      color: #375895;
+    }
+    .railFoot {
+      padding: 14px 6px 0;
+      border-top: 1px solid var(--line);
+      font-size: 14px;
+    }
+    .railFoot button {
+      justify-content: flex-start;
+      padding: 9px 6px;
+      width: 100%;
+    }
+    main {
+      margin-left: 270px;
+    }
+    header {
+      height: 70px;
+      padding: 0 3.6%;
+      border-bottom: 1px solid #e9eeeb;
+      background: #fcfdfcf5;
+    }
+    header strong {
+      font-size: 16px;
+    }
+    .urgent {
+      background: #fff5f1;
+      color: #ae3926;
+      border: 1px solid #f1d2c7;
+    }
+    .urgent:hover {
+      background: #ffe6dd;
+    }
+    #menu,
+    #veil {
+      display: none;
+    }
+    .wrap {
+      max-width: 970px;
+      margin: auto;
+      padding: 34px 48px 48px;
+    }
+    .hero {
+      position: relative;
+      isolation: isolate;
+      overflow: hidden;
+      padding: 12px 0 22px;
+    }
+    .hero h1 {
+      letter-spacing: -1px;
+      font-size: clamp(26px, 2.4vw, 34px);
+      font-weight: 700;
+      margin: 4px 0;
+    }
+    .hero .land {
+      position: absolute;
+      right: 0;
+      bottom: -1px;
+      width: 37%;
+      z-index: -1;
+    }
+    .eyebrow {
+      color: var(--teal);
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 2px;
+    }
+    .composer {
+      position: relative;
+      background: #fff;
+      border: 1px solid #b8d4cb;
+      box-shadow:
+        0 4px 22px #173e3610,
+        0 1px 4px #173e3608;
+      border-radius: 21px;
+      padding: 17px 18px 14px;
+    }
+    .composer:focus-within {
+      border-color: #168177;
+      box-shadow: 0 0 0 3px #dff3ee;
+    }
+    textarea {
+      resize: vertical;
+      display: block;
+      width: 100%;
+      border: 0;
+      outline: 0;
+      padding: 0 5px;
+      min-height: 60px;
+      font-size: 18px;
+      background: transparent;
+    }
+    textarea::placeholder {
+      color: #78908f;
+    }
+    .composer button:first-child {
+      background: #edf6f3;
+      color: var(--teal);
+    }
+    #go {
+      height: 43px;
+      min-width: 45px;
+      border-radius: 13px;
+    }
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 15px 0 0;
+    }
+    .chips button {
+      font-size: 14px;
+      padding: 8px 13px;
+      border: 1px solid #dce5e2;
+      border-radius: 24px;
+      background: white;
+      font-weight: 500;
+    }
+    .chips button:hover {
+      border-color: #81b7a9;
+      background: #f1f9f5;
+    }
+    .chips svg {
+      color: #14796e;
+    }
+    #note {
+      margin-top: 10px;
+      font-size: 14px;
+      color: #8a4708;
+    }
+    #hint {
+      padding: 0 5px 9px;
+      color: var(--teal);
+      font-size: 14px;
+    }
+    .section {
+      margin: 30px 0 13px;
+    }
+    .section h2 {
+      font-size: 19px;
+    }
+    .section button,
+    .tiny {
+      font-size: 13px;
+      color: var(--teal);
+      padding: 6px 8px;
+    }
+    .card {
+      background: white;
+      border: 1px solid var(--line);
+      border-radius: 17px;
+      box-shadow: 0 3px 9px #16383204;
+      padding: 20px 23px;
+      overflow-wrap: anywhere;
+    }
+    .bed {
+      font-size: 18px;
+      font-weight: 700;
+    }
+    .line {
+      height: 18px;
+      width: 1px;
+      background: var(--line);
+    }
+    .intro {
+      margin: 14px 0 13px;
+      font-weight: 600;
+      font-size: 17px;
+    }
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      background: #f4f8f7;
+      padding: 14px 0;
+      border-radius: 12px;
+    }
+    .stat {
+      padding: 0 18px;
+      border-left: 1px solid #dce8e4;
+    }
+    .stat:first-child {
+      border: 0;
+    }
+    .num {
+      font:
+        600 23px/1.4 "Segoe UI",
+        sans-serif;
+      letter-spacing: -0.5px;
+    }
+    .stat svg {
+      width: 42%;
+      max-width: 92px;
+      display: block;
+    }
+    .stat small {
+      font-family: "Segoe UI", sans-serif;
+    }
+    .detail {
+      margin-top: 14px;
+      display: flex;
+      gap: 9px;
+      align-items: baseline;
+    }
+    .tag {
+      font-size: 13px;
+      font-weight: bold;
+      white-space: nowrap;
+      color: var(--teal);
+      background: #e7f4f0;
+      padding: 3px 8px;
+      border-radius: 6px;
+    }
+    .actions {
+      margin-top: 17px;
+      border-top: 1px solid #e8edeb;
+      padding-top: 12px;
+      flex-wrap: wrap;
+    }
+    .actions button {
+      font-size: 14px;
+    }
+    .box {
+      padding: 12px 14px;
+      background: #f1f6f4;
+      border-radius: 10px;
+      margin: 12px 0;
+      white-space: pre-wrap;
+    }
+    .alert {
+      border-left: 4px solid #cf6c39;
+      background: #fff6ec;
+      color: #803b18;
+    }
+    .safety {
+      color: #a23522;
+      font-weight: 600;
+      margin: 12px 0;
+    }
+    .foot {
+      text-align: center;
+      font-size: 12px;
+      color: #617675;
+      margin-top: 20px;
+    }
+    .progress {
+      height: 5px;
+      background: #ecf1ef;
+      border-radius: 4px;
+      overflow: hidden;
+      margin: 18px 0;
+    }
+    .progress:after {
+      content: "";
+      display: block;
+      height: 100%;
+      background: #0c8274;
+      width: 45%;
+      animation: slide 1.7s ease-in-out infinite alternate;
+    }
+    @keyframes slide {
+      to {
+        transform: translateX(122%);
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .progress:after {
+        animation: none;
+      }
+    }
+    dialog {
+      width: min(510px, 95vw);
+      max-height: 92dvh;
+      border: 1px solid var(--line);
+      border-radius: 20px;
+      background: white;
+      color: inherit;
+      box-shadow: 0 24px 80px #152e3330;
+      padding: 23px;
+    }
+    dialog::backdrop {
+      background: #0e292e57;
+      backdrop-filter: blur(2px);
+    }
+    dialog h2 {
+      font-size: 20px;
+    }
+    dialog p {
+      margin: 10px 0;
+    }
+    #choices {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin: 15px 0;
+    }
+    #choices button {
+      display: block;
+      text-align: left;
+      border: 1px solid var(--line);
+    }
+    #choices button[aria-pressed="true"] {
+      background: var(--pale);
+      border-color: #1b8176;
+      color: #005c50;
+    }
+    #choices small {
+      display: block;
+    }
+    .listRow {
+      display: flex;
+      width: 100%;
+      text-align: left;
+      gap: 10px;
+      justify-content: space-between;
+      padding: 13px 2px;
+      border-bottom: 1px solid var(--line);
+      border-radius: 0;
+    }
+    .listRow span {
+      overflow-wrap: anywhere;
+    }
+    .compact {
+      flex-wrap: wrap;
+    }
+    details {
+      margin-top: 12px;
+    }
+    summary {
+      cursor: pointer;
+      color: var(--teal);
+      font-weight: 600;
+      font-size: 14px;
+    }
+    table {
+      width: 100%;
+      text-align: left;
+      font-variant-numeric: tabular-nums;
+      font-size: 14px;
+    }
+    td,
+    th {
+      padding: 7px 4px;
+      border-bottom: 1px solid var(--line);
+    }
+    #notice {
+      position: fixed;
+      bottom: 22px;
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 9px 16px;
+      background: #153e3b;
+      color: white;
+      border-radius: 11px;
+      z-index: 5;
+      pointer-events: none;
+      width: max-content;
+      max-width: 90vw;
+    }
+    #shield {
+      position: fixed;
+      inset: 0;
+      background: #eff5f2;
+      display: grid;
+      place-content: center;
+      z-index: 10;
+      text-align: center;
+      padding: 20px;
+    }
+    #shield p {
+      margin: 12px 0 22px;
+    }
+    @media (max-width: 1050px) {
+      .wrap {
+        padding: 24px;
+      }
+      .hero .land {
+        width: 30%;
+      }
+      .stat {
+        padding: 0 12px;
+      }
+      .stat svg {
+        width: 34%;
+      }
+      .chips button {
+        padding: 7px 10px;
+      }
+      aside {
+        width: 238px;
+      }
+      main {
+        margin-left: 238px;
+      }
+    }
+    @media (max-width: 850px) {
+      aside {
+        display: none;
+        width: min(315px, 88vw);
+      }
+      body.open aside {
+        display: flex;
+      }
+      body.open #veil {
+        display: block;
+        position: fixed;
+        inset: 0;
+        background: #16312e4a;
+        z-index: 3;
+      }
+      main {
+        margin: 0;
+      }
+      #menu {
+        display: flex;
+      }
+      header {
+        height: 60px;
+        padding: 0 12px;
+        gap: 5px !important;
+      }
+      .wrap {
+        padding: 18px;
+      }
+      .hero .land {
+        width: 32%;
+      }
+      .section {
+        margin-top: 20px;
+      }
+    }
+    @media (max-width: 590px) {
+      .wrap {
+        padding: 12px;
+      }
+      .hero {
+        padding: 8px 3px 14px;
+      }
+      .hero .land,
+      header .sub,
+      .wide,
+      #enterHint {
+        display: none;
+      }
+      .hero h1 {
+        font-size: 25px;
+      }
+      .composer {
+        padding: 14px 12px;
+      }
+      textarea {
+        font-size: 16px;
+        min-height: 70px;
+      }
+      .chips {
+        gap: 6px;
+      }
+      .chips button {
+        font-size: 13px;
+        padding: 7px 9px;
+        gap: 5px;
+      }
+      .chips svg {
+        width: 16px;
+      }
+      .card {
+        padding: 14px;
+      }
+      .stat {
+        padding: 0 8px;
+      }
+      .stat .row {
+        display: block;
+      }
+      .stat svg {
+        width: 100%;
+        margin-top: 3px;
+        max-width: 60px;
+      }
+      .stat small {
+        font-size: 11px;
+      }
+      .num {
+        font-size: 20px;
+      }
+      .bed {
+        font-size: 16px;
+      }
+      .row {
+        gap: 7px;
+      }
+      .intro {
+        font-size: 16px;
+      }
+      header button {
+        padding: 8px;
+      }
+      header strong {
+        font-size: 14px;
+      }
+      .actions button {
+        font-size: 13px;
+      }
+      .detail {
+        font-size: 14px;
+      }
+      .actions {
+        gap: 4px;
+      }
+      dialog {
+        padding: 16px;
+      }
+      .section h2 {
+        font-size: 17px;
+      }
+    }
+  </style>
+  <div id="veil"></div>
+  <aside>
+    <div class="row brand">
+      <svg viewBox="0 0 40 40" aria-hidden="true">
+        <rect width="40" height="40" rx="13" fill="#086e63" />
+        <path
+          d="M7 13l6 15 7-17 7 17 6-15"
+          stroke="white"
+          fill="none"
+          stroke-width="3.3"
+          stroke-linejoin="round"
+          stroke-linecap="round"
+        />
+        <circle cx="27" cy="10" r="3" fill="#abebbf" /></svg
+      >WardLens
+    </div>
+    <button class="primary" id="new" data-i="plus">新增任務</button>
+    <h3 class="row spread"><span>本班任務</span><span id="count"></span></h3>
+    <div class="scroll" id="jobs"></div>
+    <div class="railFoot">
+      <button data-i="settings" id="settings">示範設定</button
+      ><button data-i="reset" id="reset">重設示範</button>
+      <div class="sub" style="padding: 10px 7px 2px">
+        僅用合成資料 · 離線 Demo
+      </div>
+    </div>
+  </aside>
+  <main>
+    <header class="row spread">
+      <div class="row">
+        <button id="menu" data-i="menu" aria-label="本班任務"></button
+        ><strong>值班工作台</strong><span class="sub">／ 血液腫瘤科</span
+        ><span class="badge">Demo</span>
+      </div>
+      <div class="row">
+        <button id="cover" data-i="lock" title="遮蔽畫面" aria-label="遮蔽畫面">
+          <span class="wide">暫離</span></button
+        ><button class="urgent" data-i="pulse" id="emergency">急症速覽</button>
+      </div>
+    </header>
+    <div class="wrap">
+      <div class="hero">
+        <div class="eyebrow">本班 6 床　·　HEM / ONC</div>
+        <h1>想先看哪一床？</h1>
+        <svg class="land" viewBox="0 0 360 106" aria-hidden="true">
+          <defs>
+            <linearGradient id="fade">
+              <stop stop-color="#fcfdfc" />
+              <stop offset=".45" stop-color="#fcfdfc" stop-opacity="0" />
+              <stop offset=".92" stop-color="#fcfdfc" stop-opacity="0" />
+              <stop offset="1" stop-color="#fcfdfc" />
+            </linearGradient>
+          </defs>
+          <circle cx="235" cy="54" r="36" fill="#f6d59b" />
+          <path
+            d="M0 94Q75 54 140 60T275 68Q310 54 360 59V106H0"
+            fill="#e1f1e9"
+          />
+          <path
+            d="M0 97Q60 85 113 73T206 86Q265 45 360 40V106H0"
+            fill="#c7e4da"
+          />
+          <path d="M0 106Q89 63 192 91T360 65V106" fill="#8ac8ba" />
+          <path d="M0 106Q67 95 144 103T294 84L360 78V106" fill="#53a597" />
+          <path
+            d="M95 35q7-2 13 5 2-8 11-10m11-11q5-1 10 4 3-6 8-7m6 29q4-2 9 2 2-6 8-7"
+            stroke="#477d76"
+            fill="none"
+            stroke-width="2.1"
+            stroke-linecap="round"
+          />
+          <rect width="360" height="106" fill="url(#fade)" />
+        </svg>
+      </div>
+      <div class="composer">
+        <textarea
+          id="q"
+          rows="2"
+          maxlength="420"
+          placeholder="輸入「12 床昨晚有發燒嗎？培養回來了嗎？」"
+          aria-label="床號與問題"
+        ></textarea>
+        <div id="hint" hidden></div>
+        <div class="row spread">
+          <button id="pick" data-i="bed">選床</button>
+          <div class="grow"></div>
+          <small id="enterHint">Enter 送出</small
+          ><button
+            class="primary"
+            id="go"
+            aria-label="送出任務"
+            data-i="up"
+          ></button>
+        </div>
+      </div>
+      <div id="note" role="alert" hidden></div>
+      <div class="chips">
+        <button id="batch" data-i="layers">多床查房</button
+        ><button id="fever" data-i="temp">12 床發燒追蹤</button
+        ><button id="cbc" data-i="chart">08 床血球趨勢</button>
+      </div>
+      <div class="row spread section">
+        <h2 id="sectionTitle">最近完成</h2>
+        <button id="all">本班進度</button>
+      </div>
+      <div id="result"></div>
+      <div class="foot">
+        離線示範 · 所有病人與回覆均為虛構 · 請勿輸入真實病歷
+      </div>
+    </div>
+  </main>
+  <dialog id="modal" aria-labelledby="heading">
+    <div class="row spread">
+      <h2 id="heading"></h2>
+      <button data-i="close" aria-label="關閉" id="dismiss"></button>
+    </div>
+    <div id="content"></div>
+  </dialog>
+  <div role="status" id="notice" hidden></div>
+  <div id="shield" hidden>
+    <div>
+      <h2>已遮蔽本班畫面</h2>
+      <p>示範任務繼續進行。這是視覺遮蔽，沒有身分驗證。</p>
+      <button class="primary" id="back">返回示範</button>
+      <button class="outline" id="end">清空本班</button>
+    </div>
+  </div>
+  <script>
+    "use strict";
+    const $ = (id) => document.getElementById(id);
+    const shapes = {
+      plus: "M12 5v14M5 12h14",
+      reset: "M3 11a9 9 0 1 1 2 7M3 4v7h7",
+      settings: "M3 7h5m5 0h8M3 17h10m5 0h3M8 5h5v4H8zM13 15h5v4h-5z",
+      menu: "M3 5h18M3 12h18M3 19h18",
+      close: "M5 5l14 14M19 5L5 19",
+      lock: "M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3",
+      pulse: "M2 12h5l3-9 4 18 3-9h5",
+      bed: "M2 5v15m20 0v-8a3 3 0 0 0-3-3h-8v7m-9 0h20M6.5 8a2.5 2.5 0 1 0 .01 0",
+      up: "M12 20V4m-7 7 7-7 7 7",
+      layers: "M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5",
+      temp: "M9 14V5a3 3 0 0 1 6 0v9a5 5 0 1 1-6 0M12 10v8m6-12h3m-3 5h2",
+      chart: "M3 3v17h18M6 15l5-6 4 3 6-8",
+      arrow: "M4 12h16m-6-6 6 6-6 6",
+      check: "M4 12l5 5L20 6",
+      chat: "M20 14a4 4 0 0 1-4 4H9l-6 4V7a4 4 0 0 1 4-4h9a4 4 0 0 1 4 4z",
+    };
+    const icon = (k) =>
+      '<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="' +
+      shapes[k] +
+      '"/></svg>';
+    document
+      .querySelectorAll("[data-i]")
+      .forEach((b) => b.insertAdjacentHTML("afterbegin", icon(b.dataset.i)));
+    const esc = (s) =>
+      String(s)
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;");
+    const patients = [
+      [
+        "A08",
+        "林○",
+        "01",
+        "淋巴瘤 · 療程後追蹤",
+        [3.9, 3.1, 2.4, 2.8],
+        [9.7, 9.2, 8.8, 9.1],
+        [120, 103, 82, 96],
+        "37.2",
+        "118/72",
+        "未提供",
+        "核對今日血球與療程紀錄",
+      ],
+      [
+        "A12",
+        "陳○",
+        "02",
+        "急性白血病 · 發燒追蹤",
+        [1.8, 1.3, 1.1, 1.2],
+        [9.5, 9.1, 8.7, 8.9],
+        [65, 53, 46, 42],
+        "38.4",
+        "112/68",
+        "血液培養初報待回覆，未見最終報告",
+        "追蹤血液培養最終報告",
+      ],
+      [
+        "A16",
+        "周○",
+        "03",
+        "骨髓瘤 · 報告追蹤",
+        [4.5, 4.3, 4.1, 4.7],
+        [10.4, 10.3, 10, 10.2],
+        [140, 138, 128, 119],
+        "36.8",
+        "124/72",
+        "培養明細讀取失敗",
+        "核對未取得的報告明細",
+      ],
+      [
+        "B05",
+        "吳○",
+        "04",
+        "乳癌 · 療程評估",
+        [3.2, 3, 2.8, 3.6],
+        [10, 9.9, 9.7, 9.8],
+        [172, 186, 178, 192],
+        "36.9",
+        "122/72",
+        "未提供",
+        "核對最新療程紀錄",
+      ],
+      [
+        "B09",
+        "李○",
+        "05",
+        "肺癌 · 影像追蹤",
+        [5.2, 5.7, 5.4, 5.6],
+        [11, 10.7, 10.5, 10.4],
+        [151, 139, 143, 151],
+        "37.1",
+        "128/80",
+        "未提供",
+        "核對影像正式報告",
+      ],
+      [
+        "A09",
+        "黃○",
+        "06",
+        "淋巴瘤 · 出院準備",
+        [4.4, 4.2, 4.6, 4.9],
+        [9.8, 9.6, 9.8, 10],
+        [162, 157, 160, 168],
+        "36.6",
+        "116/70",
+        "未提供",
+        "核對門診追蹤時間",
+      ],
+    ].map(([id, name, enc, dx, w, h, p, t, bp, culture, todo]) => ({
+      id,
+      name,
+      enc,
+      dx,
+      w,
+      h,
+      p,
+      t,
+      bp,
+      culture,
+      todo,
+    }));
+    const label = (p) => p.id + " 床 · " + p.name + " · 住院 " + p.enc;
+    let selected = [],
+      jobs = [],
+      current = null,
+      serial = 0,
+      noticeTimer,
+      mode = "local",
+      simulateMove = false,
+      initial = true;
+    function popup(title, body) {
+      document.body.classList.remove("open");
+      $("heading").textContent = title;
+      $("content").innerHTML = body;
+      if (!$("modal").open) $("modal").showModal();
+    }
+    const closeDialog = () => $("modal").close();
+    function toast(t) {
+      clearTimeout(noticeTimer);
+      $("notice").textContent = t;
+      $("notice").hidden = false;
+      noticeTimer = setTimeout(() => ($("notice").hidden = true), 2800);
+    }
+    function error(t = "") {
+      $("note").textContent = t;
+      $("note").hidden = !t;
+    }
+    function parseInput(q) {
+      if (
+        selected.length &&
+        !/床/.test(q) &&
+        /^\s*\d+([.,]\d+)?\s*(mg|ml|g\b|mmol|mmhg|小時|天|度|°|%)/i.test(q)
+      )
+        return {};
+      return parse(q);
+    }
+    function draft() {
+      error();
+      const parsed = parseInput($("q").value);
+      const matched = parsed.beds || selected;
+      if (parsed.error) error(parsed.error);
+      $("hint").hidden = !matched.length;
+      $("hint").textContent = matched.map(label).join("　／　");
+      $("pick").innerHTML =
+        icon("bed") +
+        (selected.length ? "已選 " + selected.length + " 床" : "選床");
+    }
+    function parse(q) {
+      const s = q.normalize("NFKC").trim().toUpperCase();
+      const pattern =
+        /^(?:(?:請)?(?:幫我)?(?:整理|看一下|看|查一下|查)?\s*)?(第?\s*[AB]?\d{1,2}(?:\s*床)?(?:\s*(?:、|,|和|跟|及)\s*第?\s*[AB]?\d{1,2}(?:\s*床)?)*)/;
+      const hit = s.match(pattern);
+      if (!hit)
+        return /(?:[A-Z]?\d+|[一二三四五六七八九十]+)\s*床/.test(s)
+          ? { error: "請把床號放在句首，或按「選床」核對。" }
+          : {};
+      const rest = s.slice(hit[0].length);
+      if (
+        /^[\d./%:度-]/.test(rest) ||
+        /\d+\s*床/.test(rest) ||
+        (!hit[1].includes("床") &&
+          !/^(?:$|\s|[，,。]|昨|今|查房|發燒|血球|培養|報告|怎|幫)/.test(rest))
+      )
+        return { error: "無法確定床號，請使用「選床」或輸入「12 床」開頭。" };
+      if (
+        !hit[1].includes("床") &&
+        !/[AB]/.test(hit[1]) &&
+        /^\s*(?:mg|ml|g\b|mcg|mmol|mmhg|次|小時|天|度|[.%/:]|[0-9])/i.test(rest)
+      )
+        return {
+          error: "這個數字可能是劑量或時間，請用「選床」或清楚標示床號。",
+        };
+      const beds = [];
+      for (const part of hit[1].match(/[AB]?\d{1,2}/g)) {
+        const id = part.match(/^[AB]/)?.[0] || "",
+          num = part.slice(id.length).padStart(2, "0");
+        const options = patients.filter(
+          (p) => p.id.endsWith(num) && p.id.startsWith(id),
+        );
+        if (options.length !== 1)
+          return {
+            error: options.length
+              ? "09 床在兩個病房都有，請點選 A09 或 B09。"
+              : "本班名單沒有這個床號，請重新選床。",
+            options,
+            prefix: hit[0],
+          };
+        if (!beds.includes(options[0])) beds.push(options[0]);
+      }
+      return { beds, prefix: hit[0] };
+    }
+    function choose(
+      kind = "pick",
+      choices = patients,
+      seed = selected,
+      after = null,
+    ) {
+      const set = new Set(seed);
+      const urgent = kind === "urgent",
+        multi = kind === "multi";
+      popup(
+        urgent ? "急症速覽" : multi ? "選擇查房床位" : "選擇本班床位",
+        '<p class="sub">' +
+          (urgent
+            ? "立即查看合成快照，無須等待背景任務。"
+            : "核對病房與住院代號，可一次選多床。") +
+          '</p><div id="choices"></div>' +
+          (urgent
+            ? '<p class="safety">若有立即危險，先叫支援，不等 AI。</p>'
+            : '<div class="row spread"><button id="clear">清除選取</button><button class="primary" id="apply"></button></div>'),
+      );
+      function draw() {
+        $("choices").innerHTML = choices
+          .map(
+            (p) =>
+              '<button aria-pressed="' +
+              set.has(p) +
+              '">' +
+              p.id +
+              " 床　" +
+              p.name +
+              (set.has(p) ? " ✓" : "") +
+              "<small>住院 " +
+              p.enc +
+              " · " +
+              p.dx.split(" · ")[0] +
+              "</small></button>",
+          )
+          .join("");
+        [...$("choices").children].forEach(
+          (b, i) =>
+            (b.onclick = () => {
+              const p = choices[i];
+              if (urgent) return emergency(p);
+              if (after) {
+                closeDialog();
+                return after(p);
+              }
+              if (set.has(p)) set.delete(p);
+              else set.add(p);
+              draw();
+              $("choices").children[i].focus();
+            }),
+        );
+        if (!urgent) {
+          $("apply").textContent =
+            (multi ? "開始查房" : "套用") + "（" + set.size + " 床）";
+          $("apply").disabled = multi && !set.size;
+        }
+      }
+      draw();
+      if (!urgent) {
+        $("clear").onclick = () => {
+          set.clear();
+          draw();
+        };
+        $("apply").onclick = () => {
+          closeDialog();
+          if (multi) {
+            start([...set], "查房摘要");
+            return;
+          }
+          selected = [...set];
+          draft();
+          $("q").focus();
+        };
+      }
+    }
+    function submit() {
+      const q = $("q").value.trim(),
+        r = parseInput(q);
+      if (r.error) {
+        error(r.error);
+        if (r.options?.length === 2 && r.prefix.match(/\d+/g).length === 1)
+          choose("pick", r.options, [], (p) => {
+            $("q").value =
+              p.id + " 床 " + q.normalize("NFKC").slice(r.prefix.length);
+            draft();
+            $("q").focus();
+          });
+        return;
+      }
+      if (
+        selected.length &&
+        r.beds &&
+        (r.beds.length !== selected.length ||
+          r.beds.some((p) => !selected.includes(p)))
+      )
+        return error("文字和已選床位不同，請清除選取或更正床號。");
+      const beds = r.beds || selected;
+      if (!beds.length) {
+        error("請選床，或輸入「12 床 昨晚發燒嗎」。");
+        choose();
+        return;
+      }
+      const question =
+        (r.prefix ? q.normalize("NFKC").slice(r.prefix.length) : q).trim() ||
+        "查房摘要";
+      if (
+        /急症|休克|急救|叫不醒|喘不過氣|大出血|沒呼吸|意識改變/.test(question)
+      ) {
+        if (beds.length === 1) emergency(beds[0]);
+        else choose("urgent", beds, []);
+        return;
+      }
+      selected = [];
+      $("q").value = "";
+      draft();
+      start(beds, question);
+    }
+    function emergency(p) {
+      const stopped = jobs.some((j) => j.p === p && j.state === "轉床待核");
+      popup(
+        p.id + " 床 · 急症速覽",
+        '<p class="safety">有立即危險先叫支援，依院內急救流程處理，不等 AI。</p>' +
+          (stopped
+            ? '<div class="box alert">床位已變動，請重新核對住院身分。舊快照已隱藏。</div>'
+            : "<p>" +
+              label(p) +
+              "<br>" +
+              p.dx +
+              '</p><div class="box">示範快照 06:10 · 非即時監測<br>BP ' +
+              p.bp +
+              " mmHg　T 37.0 °C<br>HR、RR、SpO₂ 未取得</div><p>昨夜最高紀錄 " +
+              p.t +
+              " °C（02:10）</p><p>過敏、現用藥與急救意願尚未核實，請查原始紀錄。</p>") +
+          '<button class="primary" id="return">返回工作台</button>',
+      );
+      $("return").onclick = closeDialog;
+    }
+    function make(p, q, state = "排隊中") {
+      return {
+        key: ++serial,
+        p,
+        q,
+        state,
+        mode,
+        move: simulateMove,
+        seen: false,
+      };
+    }
+    function start(beds, q) {
+      if (!beds.length) return;
+      const list = beds.map((p) => make(p, q));
+      jobs.unshift(...list);
+      initial = false;
+      if (simulateMove) simulateMove = false;
+      current = list[0];
+      current.seen = true;
+      render();
+      pump();
+      if (beds.length > 1) overview(list);
+    }
+    function pump() {
+      if (jobs.some((j) => j.state === "讀取中")) return;
+      const j = jobs
+        .filter((j) => j.state === "排隊中")
+        .sort((a, b) => a.key - b.key)[0];
+      if (!j) return;
+      transition(j, "讀取中");
+      j.timer = setTimeout(() => {
+        if (j.move || jobs.some((x) => x.p === j.p && x.state === "轉床待核")) {
+          for (const x of jobs.filter((x) => x.p === j.p)) {
+            clearTimeout(x.timer);
+            transition(x, "轉床待核");
+          }
+        } else if (j.p.id === "A16" && !j.retry) transition(j, "部分缺漏");
+        else if (j.mode === "review") transition(j, "待核對");
+        else transition(j, "已完成");
+        if ($("shield").hidden && current !== j)
+          toast("有任務更新，點「本班進度」查看");
+        pump();
+      }, 2200);
+    }
+    function transition(j, state) {
+      j.state = state;
+      j.seen = j === current && $("shield").hidden && !$("modal").open;
+      rail();
+      if (current === j) show();
+      if ($("modal").open && $("queue")) queueRows();
+    }
+    function cancel(j) {
+      clearTimeout(j.timer);
+      transition(j, "已取消");
+      pump();
+    }
+    function badge(j) {
+      const tone = ["部分缺漏", "待核對", "轉床待核"].includes(j.state)
+        ? "warn"
+        : ["讀取中", "排隊中", "整理中"].includes(j.state)
+          ? "running"
+          : "";
+      return '<span class="badge ' + tone + '">' + j.state + "</span>";
+    }
+    function rail() {
+      $("count").textContent = jobs.length + " 件";
+      $("jobs").innerHTML = jobs
+        .map(
+          (j) =>
+            '<button class="job ' +
+            (current === j ? "active" : "") +
+            '"><div class="row spread"><span>' +
+            (!j.seen ? "● " : "") +
+            j.p.id +
+            " 床</span>" +
+            badge(j) +
+            "</div><small>" +
+            esc(j.q) +
+            "</small></button>",
+        )
+        .join("");
+      [...$("jobs").children].forEach(
+        (b, i) => (b.onclick = () => openJob(jobs[i])),
+      );
+      const count = jobs.filter((j) => !j.seen).length;
+      $("all").innerHTML =
+        "本班進度" + (count ? " · " + count + " 未讀" : "") + icon("arrow");
+    }
+    function openJob(j) {
+      closeDialog();
+      document.body.classList.remove("open");
+      initial = false;
+      current = j;
+      j.seen = true;
+      render();
+      $("sectionTitle").scrollIntoView({ block: "nearest" });
+    }
+    let group = [];
+    function overview(list = jobs) {
+      group = list;
+      popup(
+        "本班進度",
+        '<p class="sub">合成快照 06:10 · 關閉此視窗後繼續整理。點選一床查看明細。</p><div id="queue"></div><button id="continue" class="primary" style="margin-top:16px">繼續交代下一件事</button>',
+      );
+      queueRows();
+      $("continue").onclick = () => {
+        closeDialog();
+        $("q").focus();
+      };
+    }
+    function glance(j) {
+      const p = j.p;
+      if (j.state === "轉床待核") return "身分已變動，停止讀取";
+      if (j.state === "部分缺漏") return "培養明細讀取失敗，請補讀";
+      if (!["已完成", "待核對", "模擬完成"].includes(j.state)) return "";
+      if (/燒|培養|體溫|查房|交班|fever|culture/i.test(j.q)) {
+        const report = j.retry ? "最終報告待回覆" : p.culture;
+        return (
+          "昨夜最高 " +
+          p.t +
+          " °C · 培養" +
+          (report === "未提供"
+            ? "未提供"
+            : " " + report.replace(/^血液培養/, "")) +
+          "<br>待辦　" +
+          p.todo
+        );
+      }
+      if (/血球|血小板|cbc|wbc|hb|plt|血紅素/i.test(j.q))
+        return "PLT " + p.p[2] + " → " + p.p[3] + " ×10³/µL · " + p.todo;
+      return "僅提供合成摘要，無對應回答";
+    }
+    function queueRows() {
+      const focusIndex = [...$("queue").children].indexOf(
+        document.activeElement,
+      );
+      $("queue").innerHTML = group
+        .map(
+          (j) =>
+            '<button class="listRow"><span>' +
+            label(j.p) +
+            "<br>" +
+            esc(j.q) +
+            '<small style="display:block;margin-top:4px">' +
+            glance(j) +
+            "</small></span>" +
+            badge(j) +
+            "</button>",
+        )
+        .join("");
+      if (focusIndex >= 0)
+        $("queue").children[focusIndex]?.focus({ preventScroll: true });
+      [...$("queue").children].forEach(
+        (b, i) => (b.onclick = () => openJob(group[i])),
+      );
+    }
+    function stats(p) {
+      const labs = [
+        ["WBC", p.w, "10³/µL"],
+        ["Hb", p.h, "g/dL"],
+        ["PLT", p.p, "10³/µL"],
+      ];
+      return (
+        '<div class="stats">' +
+        labs
+          .map(([n, v, u]) => {
+            const y = v.map(
+              (x) =>
+                26 -
+                ((x - Math.min(...v)) /
+                  (Math.max(...v) - Math.min(...v) || 1)) *
+                  21,
+            );
+            return (
+              '<div class="stat"><div class="row spread"><div><b>' +
+              n +
+              '</b><div class="num">' +
+              v.at(-1) +
+              '</div></div><svg viewBox="0 0 88 34" role="img" aria-label="' +
+              n +
+              " " +
+              v.join(" → ") +
+              '"><polyline points="' +
+              y.map((h, i) => i * 26 + 4 + "," + h).join(" ") +
+              '" fill="none" stroke="#218679" stroke-width="2.3" stroke-linejoin="round"/>' +
+              y
+                .map(
+                  (h, i) =>
+                    '<circle cx="' +
+                    (i * 26 + 4) +
+                    '" cy="' +
+                    h +
+                    '" r="3" fill="#218679"/>',
+                )
+                .join("") +
+              "</svg></div><small>" +
+              u +
+              "</small></div>"
+            );
+          })
+          .join("") +
+        "</div><details><summary>血球明細 · 近 4 天，每日 06:00</summary><table><tr><th>項目</th><th>三天前</th><th>前天</th><th>昨天</th><th>今天</th></tr>" +
+        labs
+          .map(
+            ([n, v]) =>
+              "<tr><th>" +
+              n +
+              "</th>" +
+              v.map((x) => "<td>" + x + "</td>").join("") +
+              "</tr>",
+          )
+          .join("") +
+        "</table></details>"
+      );
+    }
+    function story(j) {
+      const p = j.p,
+        report =
+          j.retry && p.id === "A16" ? "明細已補讀，最終報告待回覆" : p.culture;
+      const fever = /燒|體溫|培養|fever|culture/i.test(j.q);
+      const general = /查房|交班|摘要|整理/.test(j.q);
+      const blood = /血球|血小板|cbc|wbc|hb|plt|血紅素/i.test(j.q);
+      const extra =
+        !fever && !general && !blood
+          ? '<div class="box alert">此問題沒有對應的示範回答。以下只列合成資料，尚未回答你的問題。</div>'
+          : "";
+      const facts =
+        '<div class="detail"><span class="tag">昨夜</span>最高紀錄 ' +
+        p.t +
+        ' °C（02:10），06:10 為 37.0 °C</div><div class="detail"><span class="tag">培養</span>' +
+        report +
+        "</div>";
+      return (
+        extra +
+        (fever ? facts : "") +
+        '<p class="intro">' +
+        (fever ? "同期血球" : p.dx) +
+        "</p>" +
+        stats(p) +
+        (general && !fever ? facts : "") +
+        '<div class="detail"><span class="tag">待辦</span>' +
+        p.todo +
+        "</div>"
+      );
+    }
+    function show() {
+      const j = current;
+      $("sectionTitle").textContent = initial
+        ? "最近完成"
+        : j
+          ? "任務詳情"
+          : "本班任務";
+      if (!j) {
+        $("result").innerHTML =
+          '<div class="card sub">準備好了。輸入問題，或點「多床查房」開始。</div>';
+        return;
+      }
+      const p = j.p;
+      let body = "",
+        actions = "";
+      const pending = ["排隊中", "讀取中", "整理中"].includes(j.state);
+      if (pending) {
+        body =
+          '<div class="progress"></div><p>' +
+          (j.state === "排隊中"
+            ? "等候上一床讀取完成。"
+            : j.state === "讀取中"
+              ? "正在讀取合成紀錄與報告…"
+              : "正在模擬整理回答…") +
+          " 可以繼續交代其他床。</p>";
+        actions = '<button id="cancel" class="outline">取消任務</button>';
+      } else if (j.state === "轉床待核") {
+        body =
+          '<div class="box alert">名單已經變動，這張床現在是另一人。已停止擷取並隱藏原快照。請回到院內名單核對，勿沿用舊任務。</div><small>情境示範結束後，可從左側重設示範。</small>';
+      } else if (j.state === "已取消") {
+        body = '<p class="box">本次示範已停止。</p>';
+        actions = '<button id="again" class="outline">重新排入</button>';
+      } else {
+        if (j.state === "部分缺漏") {
+          body =
+            '<div class="box alert">培養明細讀取失敗，無法判定結果。其他資料仍可核對。</div>';
+          actions = '<button id="retry" class="primary">補讀缺漏</button>';
+        }
+        if (j.state === "待核對") {
+          body =
+            '<div class="box alert">本機整理完成。外部 AI 需核對本次內容。</div>';
+          actions = '<button id="review" class="primary">核對模擬內容</button>';
+        }
+        if (j.state === "模擬完成")
+          body =
+            '<div class="box">AI 示範草稿 · 固定範例<br>最近兩次 PLT 為 ' +
+            p.p[2] +
+            " → " +
+            p.p[3] +
+            " ×10³/µL。無法由此推定原因。</div>";
+        body += story(j);
+        actions +=
+          '<button id="follow" class="outline">' +
+          icon("chat") +
+          '追問這床</button><button id="quick" class="accent">' +
+          icon("pulse") +
+          "急症速覽</button>";
+      }
+      $("result").innerHTML =
+        '<article class="card"><div class="row spread compact"><div class="row compact"><span class="bed">' +
+        p.id +
+        ' 床</span><span class="line"></span><strong>' +
+        p.name +
+        " · 住院 " +
+        p.enc +
+        "</strong>" +
+        badge(j) +
+        "</div><small>" +
+        (pending || ["轉床待核", "已取消"].includes(j.state)
+          ? "合成任務"
+          : "示範快照 06:10") +
+        '</small></div><div class="sub" style="margin-top:6px">' +
+        esc(j.q) +
+        "</div>" +
+        body +
+        (actions ? '<div class="row actions">' + actions + "</div>" : "") +
+        "</article>";
+      if ($("cancel")) $("cancel").onclick = () => cancel(j);
+      if ($("again")) $("again").onclick = () => start([p], j.q);
+      if ($("retry"))
+        $("retry").onclick = () => {
+          j.retry = true;
+          transition(j, "排隊中");
+          pump();
+        };
+      if ($("review"))
+        $("review").onclick = () => {
+          popup(
+            "模擬外送核對",
+            '<p>離線示範只模擬固定的血小板摘要。床號、身分與你輸入的文字均不附上。</p><div class="box">模型　示範模型<br>指令　摘要最近兩次 PLT，不推論原因。<br>資料　昨天 ' +
+              p.p[2] +
+              "、今日 " +
+              p.p[3] +
+              ' ×10³/µL</div><button id="confirm" class="primary">模擬確認 · 不連網</button>',
+          );
+          $("confirm").onclick = () => {
+            closeDialog();
+            if (j.state !== "待核對") return;
+            transition(j, "整理中");
+            j.timer = setTimeout(() => transition(j, "模擬完成"), 1300);
+          };
+        };
+      if ($("follow"))
+        $("follow").onclick = () => {
+          if ($("q").value.trim() || selected.length)
+            return error("已有未送出的問題，請先送出或清空後再追問。");
+          selected = [p];
+          draft();
+          $("q").focus();
+        };
+      if ($("quick")) $("quick").onclick = () => emergency(p);
+    }
+    function render() {
+      rail();
+      show();
+    }
+    function reset(seed) {
+      closeDialog();
+      document.body.classList.remove("open");
+      jobs.forEach((j) => clearTimeout(j.timer));
+      jobs = [];
+      group = [];
+      selected = [];
+      mode = "local";
+      simulateMove = false;
+      current = null;
+      initial = seed;
+      $("q").value = "";
+      $("shield").hidden = true;
+      $("notice").hidden = true;
+      if (seed) {
+        jobs = [
+          make(patients[0], "近四天血球趨勢", "已完成"),
+          make(patients[2], "培養報告回來了嗎？", "部分缺漏"),
+          make(patients[1], "昨晚發燒追蹤", "已完成"),
+        ];
+        jobs.forEach((j) => (j.seen = true));
+        current = jobs[0];
+      }
+      draft();
+      render();
+    }
+    $("q").onkeydown = (e) => {
+      if (
+        e.key === "Enter" &&
+        !e.shiftKey &&
+        !e.isComposing &&
+        e.keyCode !== 229
+      ) {
+        e.preventDefault();
+        submit();
+      }
+    };
+    $("q").oninput = draft;
+    $("go").onclick = submit;
+    $("pick").onclick = () => choose();
+    $("batch").onclick = () =>
+      choose(
+        "multi",
+        patients,
+        selected.length ? selected : patients.slice(0, 3),
+      );
+    $("fever").onclick = () =>
+      start([patients[1]], "昨晚有發燒嗎？培養回來了嗎？");
+    $("cbc").onclick = () => start([patients[0]], "近四天血球趨勢");
+    $("emergency").onclick = () => choose("urgent", patients, []);
+    $("all").onclick = () => overview();
+    $("new").onclick = () => {
+      document.body.classList.remove("open");
+      $("q").focus();
+      $("q").scrollIntoView({ block: "center" });
+    };
+    $("menu").onclick = () => document.body.classList.add("open");
+    $("veil").onclick = () => document.body.classList.remove("open");
+    $("dismiss").onclick = closeDialog;
+    $("cover").onclick = () => {
+      $("shield").hidden = false;
+      $("notice").hidden = true;
+      document.querySelector("main").inert = true;
+      document.querySelector("aside").inert = true;
+      $("back").focus();
+    };
+    function uncover() {
+      document.querySelector("main").inert = false;
+      document.querySelector("aside").inert = false;
+      $("shield").hidden = true;
+    }
+    $("back").onclick = () => {
+      uncover();
+      overview();
+    };
+    $("end").onclick = () => {
+      uncover();
+      reset(false);
+    };
+    $("reset").onclick = () => reset(true);
+    $("settings").onclick = () => {
+      popup(
+        "示範設定",
+        '<p>所有結果均為預先編好的合成範例。關閉或重整頁面就會清除本次任務。</p><label>新任務的整理方式<br><select id="mode" class="outline"><option value="local">本機摘要 · 免登入</option><option value="review">外部 AI · 模擬逐筆核對</option></select></label><p><label><input type="checkbox" id="move"> 模擬下一批選取的床位已換人</label></p><p class="sub">可試「09 床」同號核對、「16 床」缺漏補讀，以及暫離後返回。無真實登入、網路、模型或病歷存取。</p><button class="primary" id="save">套用</button>',
+      );
+      $("mode").value = mode;
+      $("move").checked = simulateMove;
+      $("save").onclick = () => {
+        mode = $("mode").value;
+        simulateMove = $("move").checked;
+        closeDialog();
+        toast(
+          simulateMove
+            ? "下一批將模擬轉床"
+            : mode === "local"
+              ? "本機整理"
+              : "外部 AI 核對模擬",
+        );
+      };
+    };
+    reset(true);
+  </script>
+</html>

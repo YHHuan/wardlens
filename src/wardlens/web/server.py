@@ -20,6 +20,7 @@ from typing import Any, Protocol
 _STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/index.html": ("index.html", "text/html; charset=utf-8"),
+    "/assets/keyfile.js": ("keyfile.js", "text/javascript; charset=utf-8"),
     "/assets/shift.css": ("shift.css", "text/css; charset=utf-8"),
     "/assets/shift.js": ("shift.js", "text/javascript; charset=utf-8"),
     "/assets/app.css": ("app.css", "text/css; charset=utf-8"),
@@ -29,7 +30,7 @@ _STATIC = {
 _ACTIONS = frozenset({
     "login", "search", "select", "load", "logout", "draft", "prepare", "repair",
     "generate", "cancel", "copy_prompt", "deidentify", "source_detail", "source_search", "trend_detail", "settings", "key_save", "key_delete",
-    "oauth", "connection", "developer_get", "developer_save", "models",
+    "personal_build", "personal_get", "oauth", "connection", "developer_get", "developer_save", "models",
     "lock","unlock","activity","shift_enqueue","shift_cancel","shift_open","shift_todo","shift_done",
     "shift_preferences","shift_purge","shift_report",
     "browser_probe", "browser_prepare", "export", "close",

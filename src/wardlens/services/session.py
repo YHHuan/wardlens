@@ -25,6 +25,7 @@ from wardlens.llm.oauth import OpenRouterOAuth
 from wardlens.llm.openrouter import OpenRouterError
 from wardlens.llm.prompts import PromptBuilder, PromptEnvelope
 from wardlens.models import EMR_TIMEZONE, PatientBundle, PatientSummary
+from wardlens.security import personal
 from wardlens.security.deidentify import DataLeakRisk, clean_clinical_headers
 from wardlens.security.outbound import PreviewBlocked
 from wardlens.security.secrets import CredentialSecretStore, SecretStoreError
@@ -113,8 +114,10 @@ class ClinicalSession:
         self.busy = False
         self.status = "尚未登入"
         self.list_status = "尚未載入病人清單"
+        self._personal = personal.read_sealed()
         try:
-            self._key = self.secret_store.get("openrouter_api_key") or ""
+            if self._personal is None:
+                self._key = self.secret_store.get("openrouter_api_key") or ""
         except SecretStoreError:
             pass
 
@@ -159,6 +162,7 @@ class ClinicalSession:
                 "job": self.job, "profiles": [asdict(self.settings.profile(k)) for k in DEFAULT_PROFILES],
                 "settings": {k: getattr(self.settings, k) for k in (
                     "external_ai_enabled", "privacy_acknowledged", "require_zdr", "developer_mode", "lab_lookback_months", "shift_cache", "default_role", "default_doctor", "default_ward")},
+                "personal_package": self._personal is not None,
                 "has_api_key": bool(self._key), "temporary_key":self._temporary_key, "snapshot_age_minutes": self._age(),
             })
 
@@ -641,7 +645,31 @@ class ClinicalSession:
         self._invalidate()
         return {}
 
+    def _action_personal_get(self, body: dict) -> dict:
+        if not self._personal:
+            raise UserError("未找到有效的個人金鑰，請重新製作個人版。")
+        return {"sealed": self._personal}
+
+    def _action_personal_build(self, body: dict) -> dict:
+        sealed = _text(body, "sealed", 768)
+        if body.get("confirm") is not True or self.adapter.logged_in or self.patients:
+            raise UserError("請先登出院內或 Demo，再製作個人版。")
+        try:
+            personal.validate(sealed)
+        except ValueError:
+            raise UserError("需要有效的加密金鑰。") from None
+
+        def build():
+            try:
+                filename = personal.make_personal(sealed)
+            except Exception:
+                raise UserError("無法建立個人版。請使用新解壓的官方 ZIP，並確認資料夾可寫入。") from None
+            return {"text": f"個人版已建立在 WardLens.exe 旁，檔名為 {filename}。請只存放在私人位置。"}
+
+        return self._job("personal_build", build)
+
     def _save_key(self, key: str, temporary: bool=False) -> dict:
+        temporary = temporary or self._personal is not None
         value = key.strip()
         self.ai.client.verify_key(value)
         with self._lock:
@@ -662,7 +690,7 @@ class ClinicalSession:
         return self._job("key_save", lambda: self._save_key(key,body.get("temporary") is True))
 
     def _action_key_delete(self, body: dict) -> dict:
-        if not self._temporary_key:
+        if not self._temporary_key and self._personal is None:
             self.secret_store.delete("openrouter_api_key")
         self._temporary_key = False
         self._key = ""

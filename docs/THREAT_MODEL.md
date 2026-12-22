@@ -49,6 +49,10 @@ The main browser UI uses the existing Requests EMR adapter and does not require 
 - no background all-patient longitudinal crawl;
 - no silent provider fallback.
 
+## Personal portable copy
+
+A user may generate a private ZIP while signed out. Only verified original release inventory members and a password-encrypted credential envelope enter the new package. The local inventory detects changes but cannot authenticate a maliciously replaced application. Start with the trusted public download. Treat the whole private ZIP and extraction directory as secrets. A stolen envelope allows offline password guessing. Use an independent high-entropy passphrase and a dedicated capped key. The short session PIN provides screen locking only. Private web sessions refuse implicit machine credentials and never persist decrypted keys. Desktop fallback has separate credential handling. See [operator guide](SHIFT_PILOT.md).
+
 ## Before production use
 
 Obtain hospital privacy/security approval, review the OpenRouter/provider agreement and data region, establish a code-signing identity or IT allowlist, validate selectors with authorized synthetic cases, run red-team de-identification fixtures, and define incident response and release ownership.

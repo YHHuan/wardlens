@@ -117,6 +117,7 @@ def _check_package(path: Path) -> list[str]:
         "runtime/DLLs/python.cat",
         "app/wardlens/__main__.py",
         "app/wardlens/web/assets/index.html",
+        "app/wardlens/web/assets/keyfile.js",
         "app/wardlens/web/assets/shift.js",
         "app/wardlens/web/assets/shift.css",
         "app/wardlens/web/assets/app.js",

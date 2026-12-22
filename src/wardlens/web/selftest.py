@@ -69,7 +69,7 @@ def run_web_self_test() -> None:
             raise AssertionError("Synthetic job timeout")
 
         try:
-            for path in ("/", "/assets/shift.css", "/assets/shift.js", "/assets/app.css", "/assets/app.js", "/assets/markdown.js"):
+            for path in ("/", "/assets/keyfile.js", "/assets/shift.css", "/assets/shift.js", "/assets/app.css", "/assets/app.js", "/assets/markdown.js"):
                 response = http.get(server.origin + path, timeout=10)
                 assert response.ok and response.content
                 assert response.headers["Cache-Control"] == "no-store"

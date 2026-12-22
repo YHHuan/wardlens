@@ -2,6 +2,16 @@
 
 把壓縮檔全部解開，雙擊 `WardLens.exe`。不需要終端機、驅動或 AI 金鑰。先用合成 Demo 練習。院內只用獲授權的測試名單，並排開著原系統核對。這版尚待院內驗收。
 
+## 換電腦只輸入通關片語
+
+1. 在自己的可信任電腦解壓官方 Portable ZIP 並開啟 WardLens.exe。保持登出，在「設定 → 製作個人版 ZIP」貼入 OpenRouter API key 一次。請用獨立的長通關片語，至少 14 字，避免人名、生日、院內密碼或本班 PIN。
+2. 按「離線建立個人版 ZIP」。完成後從 WardLens.exe 旁取出 `WardLens-Private-xxxxxxxx.zip`，自行放在院方允許的私人位置。只需要帶這一包。製作時不驗證 Key 額度、不使用病歷、不連線 OpenRouter，也不會替你上傳。
+3. 換到院內電腦時下載這一包，完整解壓、雙擊 WardLens.exe，點右上角「解鎖 AI」並輸入通關片語。會連線 OpenRouter 驗證 Key，僅供本班使用。院內登入、外送權限及逐次預覽仍分開。只用本機整理時可以略過。
+4. 網頁版個人包不會自動使用或覆寫電腦上已有的 OpenRouter 金鑰。登出會清除本班解鎖，暫離鎖定後只需本班 PIN。桌面備援沿用舊有憑證機制，不支援個人版解鎖。
+5. 公開版不含你的 Key。換版或換 Key 時要重新製作個人包。離開共用電腦請結束並移除下載的個人 ZIP 和解壓資料夾。刪檔不等於撤銷 Key，若檔案遺失或懷疑遭取用，請在 OpenRouter 撤銷重發。
+
+通關片語只在網頁本機使用，沒有要交給別人的公鑰或私鑰。加密使用 [Web Crypto](https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/deriveKey) 的 AES-256-GCM，隨機 salt 和 IV，以及 [PBKDF2-HMAC-SHA256 600,000 次](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)。拿到個人包的人可以離線嘗試猜密碼。請勿公開、寄給他人或放入 GitHub。已被控制的電腦或瀏覽器仍可能擷取輸入。請使用可信任的電腦，並建議為 WardLens 建立專用、限額的 Key。
+
 ## 第一次試跑
 
 | 操作 | 預期結果 | 需要停下來的情況 |

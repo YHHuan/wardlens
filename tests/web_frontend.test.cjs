@@ -457,3 +457,18 @@ test("bundled frontend has no browser persistence, HTML sink or remote asset dep
   assert.doesNotMatch(html + app, /開啟瀏覽器介面/);
   assert.match(html, /開啟工作台/);
 });
+
+test("private copy uses randomized authenticated envelopes, no plaintext or password in output", async () => {
+  const vault = require(path.join(assets, "keyfile.js"));
+  const key = "sk-or-" + "a".repeat(64), pass = "synthetic-river-明月-3300";
+  const a = await vault.seal(key, pass), b = await vault.seal(key, pass);
+  assert.notEqual(a,b);
+  assert.ok(!a.includes(key) && !a.includes(pass));
+  assert.equal(await vault.open(a,pass),key);
+  await assert.rejects(vault.open(a,pass + "!"));
+  await assert.rejects(vault.open(a.slice(0,60)+(a[60]==="x"?"z":"x")+a.slice(61),pass));
+  await assert.rejects(vault.open("invalid",pass));
+  await assert.rejects(vault.seal(key,"123456"));
+  await assert.rejects(vault.seal(key,"1234567890123456"));
+  await assert.rejects(vault.seal("invalid",pass));
+});

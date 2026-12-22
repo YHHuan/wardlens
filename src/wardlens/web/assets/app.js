@@ -676,9 +676,11 @@
     if (knownJobs.size > 40) knownJobs.delete(knownJobs.values().next().value);
     const partialLoad = job.kind === "load" && job.status === "cancelled" && job.result && job.result.partial && state.overview && state.overview.coverage && state.overview.coverage.cancelled;
     const adopt = adoptAfterJobs.delete(job.id) && (job.status === "complete" || partialLoad);
+    if (job.kind === "personal_build" && job.status === "failed") setText("private-result",job.error);
     if (job.status === "failed") notice(job.error || "操作失敗，請重試。", "error");
     else if (job.status === "complete" && job.result) {
       const result = job.result;
+      if (job.kind === "personal_build") setText("private-result",result.text);
       if (result.format && String(result.format).startsWith("WardLens-Browser-Diagnostics")) {
         browserReport = result; setText("browser-report", JSON.stringify(result, null, 2));
       } else if (Array.isArray(result.models)) {
@@ -769,6 +771,9 @@
     setText("scope-note",coverage.selected_year?coverage.selected_year+" 年檢驗及報告 · 病歷與生命徵象仍屬本次住院":coverage.shift?"值班快照，僅近期部分來源。需要長期趨勢請選回溯後載入。":"");
     $("scope-note").hidden=!$("scope-note").textContent||!$("tab-shift").hidden;
     if (!lookbackDirty || jobNeedsAdoption) { $("lookback").value = String(state.settings.lab_lookback_months || 12); lookbackDirty = false; }
+    $("open-private").hidden = !state.personal_package || state.has_api_key;
+    $("personal-hint").hidden = !state.personal_package;
+    $("temporary-label").hidden = !!state.personal_package;
     setText("key-state", state.has_api_key ? (state.temporary_key?"本班已連接":"已連接儲存的 Key") : "尚未設定 Key");
     if (!state.settings.developer_mode) { $("developer-editor").hidden = true; developer = null; }
     updateControls();
@@ -968,10 +973,37 @@
   }));
   bind("copy-close", () => { $("copy-text").value = ""; $("copy-dialog").close(); });
   $("copy-dialog").addEventListener("cancel", () => { $("copy-text").value = ""; });
+  bind("private-create", () => exclusive(async () => {
+    const key = $("private-key").value.trim(), pass = $("private-new").value, repeat = $("private-repeat").value;
+    $("private-key").value = $("private-new").value = $("private-repeat").value = "";
+    setText("private-result","");
+    if (state.logged_in || state.patients.length) throw new Error("請先登出，再製作個人版。");
+    if (pass !== repeat) throw new Error("兩次通關片語不一致。");
+    const sealed = await window.WardKeyFile.seal(key, pass);
+    await startJob("personal_build", {sealed, confirm:true});
+    if (state?.busy) setText("private-result","正在製作，請等候完成後再關閉。");
+  }), "submit");
+  bind("open-private", () => {
+    setText("private-error",""); $("private-dialog").showModal(); $("private-password").focus();
+  });
+  bind("private-skip", () => $("private-dialog").close());
+  $("private-dialog").addEventListener("close", () => { $("private-password").value=""; });
+  bind("private-unlock", () => exclusive(async () => {
+    const pass = $("private-password").value;
+    $("private-password").value="";
+    setText("private-error","正在本機解鎖…");
+    try {
+      const result = await action("personal_get");
+      const key = await window.WardKeyFile.open(result.sealed, pass);
+      if (!$("private-dialog").open || !state) return;
+      await startJob("key_save", {key,temporary:true});
+      $("private-dialog").close();
+    } catch (error) { setText("private-error",error.message); }
+  }), "submit");
   bind("oauth", () => exclusive(() => startJob("oauth",{temporary:$("temporary-key").checked})));
   bind("connection-check", () => exclusive(() => startJob("connection")));
   bind("key-form", () => exclusive(async () => { const key = $("api-key").value.trim(); $("api-key").value = ""; if (!key) return; await startJob("key_save", {key,temporary:$("temporary-key").checked}); }), "submit");
-  bind("key-delete", () => exclusive(async () => { if (!window.confirm("移除本機儲存的 OpenRouter key？這不會撤銷 OpenRouter 帳戶上的 key。")) return; await action("key_delete"); await refreshState(); }));
+  bind("key-delete", () => exclusive(async () => { if (!window.confirm(state.temporary_key ? "中斷本班 OpenRouter？不會移除其他已存金鑰或個人版加密檔。" : "移除本機儲存的 OpenRouter key？這不會撤銷 OpenRouter 帳戶上的 key。")) return; await action("key_delete"); await refreshState(); }));
   for (const id of ["external-ai", "privacy-ack", "require-zdr", "developer-mode"]) $(id).addEventListener("change", () => { settingsDirty = true; });
   bind("privacy-form", () => exclusive(async () => {
     await action("settings", {external_ai_enabled: $("external-ai").checked, privacy_acknowledged: $("privacy-ack").checked, require_zdr: $("require-zdr").checked, developer_mode: $("developer-mode").checked});

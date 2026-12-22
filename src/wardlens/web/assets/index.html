@@ -9,6 +9,7 @@
   <script defer src="/assets/markdown.js"></script>
   <link rel="stylesheet" href="/assets/shift.css">
   <script defer src="/assets/shift.js"></script>
+  <script defer src="/assets/keyfile.js"></script>
   <script defer src="/assets/app.js"></script>
 </head>
 <body>
@@ -29,10 +30,20 @@
       <button type="button" id="end-locked">結束並清除本班</button>
     </form>
   </div>
+  <dialog id="private-dialog">
+    <form id="private-unlock" autocomplete="off">
+      <h2>解鎖本班 OpenRouter</h2>
+      <p>通關片語只用於本機解密。解鎖後會向 OpenRouter 驗證金鑰，這一步不含病歷。</p>
+      <label>個人版通關片語<input type="password" id="private-password" maxlength="256" required autocomplete="new-password"></label>
+      <p id="private-error" class="danger-text" role="alert"></p>
+      <div class="button-row"><button type="submit" class="primary" data-idle>解鎖並連接</button><button type="button" id="private-skip" data-idle>先用本機整理</button></div>
+    </form>
+  </dialog>
   <div id="app-shell">
     <header class="app-header">
       <div class="brand"><span class="brand-mark" aria-hidden="true">W</span><span>WardLens <small id="version"></small></span></div>
       <p class="header-status" id="status" role="status" aria-live="polite">正在連線…</p>
+      <button type="button" id="open-private" class="primary" hidden data-idle>解鎖 AI</button>
       <button id="lock-now" class="quiet" type="button" hidden>暫離鎖定</button>
       <button id="close-app" class="quiet danger-text" type="button">結束 WardLens</button>
     </header>
@@ -99,7 +110,19 @@
             <div class="button-row"><button id="save-cache" type="button">儲存暫存設定</button><button id="purge-cache" type="button">清除電腦暫存</button></div>
           </section>
           <div class="section-heading"><div><h2>OpenRouter 與資料傳送</h2><p class="muted">共用 Windows 帳戶請勿永久儲存個人金鑰。</p></div><span id="key-state" class="connection-label">尚未設定</span></div>
-          <label class="check"><input id="temporary-key" type="checkbox" checked data-idle>新連線只在本班使用，登出或結束時清除。取消勾選才存入 Windows 認證管理員。</label>
+          <details class="section-details" id="private-options">
+            <summary>製作個人版 ZIP · 換電腦只輸入通關片語</summary>
+            <p>在可信任的個人電腦登出 Demo 或院內系統後製作。整包只供自己使用，請勿公開。忘記片語需用原 Key 重新製作。</p>
+            <form id="private-create" autocomplete="off">
+              <label>OpenRouter API key<input id="private-key" type="password" maxlength="512" required autocomplete="new-password"></label>
+              <label>獨立通關片語 · 至少 14 字，請勿使用院內密碼或本班 PIN<input id="private-new" type="password" maxlength="256" required autocomplete="new-password"></label>
+              <label>再輸入一次通關片語<input id="private-repeat" type="password" maxlength="256" required autocomplete="new-password"></label>
+              <button class="primary" id="private-build" type="submit" data-idle>離線建立個人版 ZIP</button>
+              <p id="private-result" role="status"></p>
+            </form>
+          </details>
+          <p id="personal-hint" hidden>個人版只保留本班連線。「移除 Key」只中斷本班，原 ZIP 與資料夾仍含加密金鑰。</p>
+          <label id="temporary-label" class="check"><input id="temporary-key" type="checkbox" checked data-idle>新連線只在本班使用，登出或結束時清除。取消勾選才存入 Windows 認證管理員。</label>
           <div class="button-row"><button id="oauth" class="primary" type="button" data-idle>用瀏覽器登入 OpenRouter</button><button id="connection-check" type="button" data-idle>檢查連線 / 模型</button><button id="key-delete" class="quiet danger-text" type="button" data-idle>移除 Key</button></div>
           <details class="section-details"><summary>貼上 API key</summary><form id="key-form" autocomplete="off" class="key-form"><label class="sr-only" for="api-key">OpenRouter API key</label><input id="api-key" type="password" autocomplete="new-password" placeholder="貼上一次即可" spellcheck="false" data-idle><button type="submit" data-idle>驗證並連接</button></form></details>
           <form id="privacy-form" class="settings-form">

@@ -6,10 +6,10 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, replace
+from datetime import date, datetime, timedelta
 from hashlib import sha256
-from urllib.parse import parse_qs, urlencode, urljoin, urlparse
+from urllib.parse import parse_qs, parse_qsl, urlencode, urljoin, urlparse
 
 import requests
 from bs4 import BeautifulSoup, Tag
@@ -53,6 +53,10 @@ from wardlens.services.history import (
 class _FetchedPage:
     text: str
     url: str
+
+
+class _ShiftYield(EMRCancelled):
+    """Stop at a GET boundary so an urgent job can re-establish its own context."""
 
 
 class _RateLimiter:
@@ -137,12 +141,18 @@ class VGHReadOnlyAdapter:
         self._lab_categories: dict[str, str] = {}
         self._lab_navigation: dict[str, tuple[list[str], int, str]] = {}
         self._lab_navigation_rejected = 0
+        self._lab_years: set[int] = set()
         self._active_budget: _RequestBudget | None = None
         self._result_histno = ""
+        self._shift_read = False
+        self._should_yield: Callable[[], bool] | None = None
 
     def _check_cancelled(self) -> None:
         if self._cancel_event is not None and self._cancel_event.is_set():
             raise EMRCancelled("已停止載入；已取得的資料將保留。")
+
+        if self._should_yield and self._should_yield():
+            raise _ShiftYield()
 
     def _notify(self, message: str) -> None:
         if self._progress:
@@ -253,8 +263,10 @@ class VGHReadOnlyAdapter:
                 result = self._search_query(histno=histno)
                 pages_fetched += result.pages_fetched
                 exact = [patient for patient in result.patients if patient.histno == histno]
-                if exact:
+                if len(exact) == 1 and result.complete:
                     all_patients.append(exact[0])
+                elif exact:
+                    warnings.append("同一病歷號有多次住院或清單未完整，無法確認本次住院，已略過。")
                 else:
                     warnings.append("有一個指定病歷號未取得精確相符結果。")
                 warnings.extend(result.warnings)
@@ -311,6 +323,8 @@ class VGHReadOnlyAdapter:
             seen_fingerprints.add(parsed.fingerprint)
             patients.extend(parsed.patients)
             warnings.extend(parsed.warnings)
+            if parsed.warnings:
+                complete = False
             if parsed.declared_total is not None:
                 declared_total = max(declared_total or 0, parsed.declared_total)
             if len(patients) >= self.settings.max_patients:
@@ -325,7 +339,14 @@ class VGHReadOnlyAdapter:
             warnings.append(f"已達分頁上限 {self.settings.max_patient_pages} 頁。")
             complete = False
 
-        patients = self._deduplicate(patients)
+        placements: dict[str, set[tuple[str, str]]] = {}
+        for item in patients:
+            placements.setdefault(item.local_key, set()).add((item.ward, item.bed))
+        conflicts = {key for key, values in placements.items() if len(values) > 1}
+        if conflicts:
+            complete = False
+            warnings.append("同次住院有不同床位，已略過，請更新清單。")
+        patients = self._deduplicate([item for item in patients if item.local_key not in conflicts])
         if declared_total is not None and len(patients) != declared_total:
             complete = False
             warnings.append(
@@ -333,24 +354,96 @@ class VGHReadOnlyAdapter:
             )
         return PatientListResult(patients, complete, pages, declared_total, warnings)
 
-    def fetch_patient_bundle(self, patient: PatientSummary) -> PatientBundle:
+    def fetch_patient_bundle(
+        self, patient: PatientSummary, *, history_year: int | None = None
+    ) -> PatientBundle:
+        if history_year is not None and (
+            type(history_year) is not int
+            or not 1900 <= history_year < datetime.now(EMR_TIMEZONE).year
+        ):
+            raise IncompleteFetchError("無效的歷史年度，請選擇院內提供的選項。")
+        return self._read_bundle(patient, history_year=history_year)
+
+    def fetch_shift(
+        self,
+        patient: PatientSummary,
+        *,
+        urgent: bool = False,
+        on_vitals: Callable[[PatientBundle], None] | None = None,
+        should_yield: Callable[[], bool] | None = None,
+    ) -> PatientBundle:
+        """One bounded, clinician-selected snapshot on the serialized EMR connection."""
+        return self._read_bundle(
+            patient, shift=True, urgent=urgent, on_vitals=on_vitals, should_yield=should_yield
+        )
+
+    def _read_bundle(
+        self,
+        patient: PatientSummary,
+        *,
+        shift: bool = False,
+        history_year: int | None = None,
+        urgent: bool = False,
+        on_vitals: Callable[[PatientBundle], None] | None = None,
+        should_yield: Callable[[], bool] | None = None,
+    ) -> PatientBundle:
         self._require_login()
-        months = max(1, min(int(self.settings.lab_lookback_months), 12))
+        months = 1 if shift else max(1, min(int(self.settings.lab_lookback_months), 24))
         bundle = PatientBundle(patient=patient, lookback_months=months)
         bundle.coverage["cancelled"] = False
+        if history_year is not None:
+            bundle.lookback_months = None
+            bundle.coverage["selected_year"] = history_year
+            bundle.warnings.append(
+                f"年度 {history_year} 僅適用檢驗／報告；病歷、用藥與生命徵象仍屬目前住院。"
+            )
         # Existing categories are seeds. Other codes must occur in returned menus.
         self._lab_categories = {"DCHEM": "生化", "DCBC": "CBC"}
         self._lab_navigation = {}
+        self._lab_years.clear()
         self._lab_navigation_rejected = 0
         self._lab_attempted: set[str] = set()
-        budget = _RequestBudget(maximum=self.max_bundle_requests)
+        budget = _RequestBudget(
+            maximum=min(self.max_bundle_requests, 12 if urgent else 21)
+            if shift
+            else self.max_bundle_requests
+        )
+        self._shift_read = shift
         self._active_budget = budget
         self._result_histno = patient.histno
         failed_types: set[str] = set()
         try:
             self._check_cancelled()
-            self._enter_patient_context(patient, budget)
-            case_no = patient.case_no or self._resolve_case_no(patient, budget)
+            if shift:
+                patient = self._verify_context(patient, budget, shift=True)
+                bundle.coverage.update(
+                    shift=True,
+                    urgent=urgent,
+                    yielded=False,
+                    lab_categories_complete=False,
+                    report_discovery_complete=False,
+                    report_details_complete=False,
+                )
+                self._should_yield = should_yield if not urgent else None
+            else:
+                patient = self._enter_patient_context(patient, budget) or patient
+            case_no = patient.case_no
+            bundle.patient = patient
+            if history_year is not None and history_year not in self._lab_years:
+                # Revalidate the actual period selector in this patient's context.
+                # Do not include the menu probe's recent observations in the annual results.
+                budget.consume()
+                menu_url = self._url(
+                    "findResd", resdtype="DCBC", histno=patient.histno, resdtmonth="1"
+                )
+                page = self._get(menu_url)
+                if not same_result_scope(menu_url, page.url, patient.histno):
+                    raise InterfaceChangedError("無法確認年度選單的病人範圍。")
+                menu = BeautifulSoup(page.text, "html.parser")
+                self._assert_identity(menu, page.url, patient, longitudinal=True)
+                self._observe_lab_categories(menu, page.url, patient)
+                if history_year not in self._lab_years:
+                    raise IncompleteFetchError("本病人的檢驗選單未提供指定年度，未查詢該年份。")
             specs = [
                 ("profile", "基本資料", self._url("findPba", histno=patient.histno), None, None),
                 (
@@ -383,6 +476,34 @@ class VGHReadOnlyAdapter:
                 bundle.warnings.append(
                     "未取得住院序號，未載入生命徵象 TPR；不能以病歷內舊數值代替目前生命徵象。"
                 )
+            if not case_no:
+                # Unbound physician notes, medications and TPR may describe a prior stay.
+                specs = [spec for spec in specs if spec[0] == "profile"]
+                bundle.warnings.append("住院序號無法唯一核對，未載入入院病歷、病程與用藥。")
+            if shift:
+                labs = [
+                    (
+                        kind,
+                        title,
+                        self._url("findResd", resdtype=code, histno=patient.histno, resdtmonth="1"),
+                        None,
+                        "resdtable",
+                    )
+                    for kind, title, code in (
+                        ("lab_cbc", "血球（近一個月）", "DCBC"),
+                        ("lab_chemistry", "生化（近一個月）", "DCHEM"),
+                    )
+                ]
+                wanted = ["vital_signs", "lab_cbc", "lab_chemistry", "medication"]
+                if not urgent:
+                    wanted.extend(["admission_note", "progress_note"])
+                by_kind = {spec[0]: spec for spec in specs + labs}
+                specs = [by_kind[kind] for kind in wanted]
+                bundle.warnings.append(
+                    "急查限 TPR、血球、生化與用藥，未查報告。"
+                    if urgent
+                    else "近期卡限血球、生化首頁及近三日重點報告，非完整病史。"
+                )
             for source_type, title, url, preferred_link_title, expected_id in specs:
                 self._check_cancelled()
                 try:
@@ -399,7 +520,16 @@ class VGHReadOnlyAdapter:
                         self._add_checked_record(bundle, record)
                         if source_type == "vital_signs":
                             bundle.warnings.extend(self._vital_warnings(record.content))
-                    self._notify(f"已讀取 {len(bundle.records)} 項來源；接著搜尋檢驗與一般報告。")
+                    if shift and source_type == "vital_signs" and on_vitals and record:
+                        on_vitals(
+                            replace(
+                                bundle,
+                                records=list(bundle.records),
+                                coverage=dict(bundle.coverage, provisional=True),
+                                warnings=[*bundle.warnings, "先顯示 TPR，其他來源仍在載入。"],
+                            )
+                        )
+                    self._notify(f"已讀取 {len(bundle.records)} 項來源。")
                 except (LoginError, EMRCancelled, RequestBudgetExceeded):
                     raise
                 except (
@@ -411,11 +541,17 @@ class VGHReadOnlyAdapter:
                 ) as exc:
                     failed_types.add(source_type)
                     bundle.warnings.append(f"{title}：{self._safe_error(exc)}")
-            # Routine trends remain available if a long report load is cancelled.
-            self._fetch_lab_history(bundle, budget)
-            self._fetch_report_history(bundle, budget)
-            # Report menus can expose further categories absent on cumulative pages.
-            self._fetch_lab_history(bundle, budget)
+            if shift:
+                if not urgent:
+                    self._fetch_report_history(bundle, budget, recent=True)
+            else:
+                self._fetch_lab_history(bundle, budget)
+                self._fetch_report_history(bundle, budget)
+                # Report menus can expose further categories absent on cumulative pages.
+                self._fetch_lab_history(bundle, budget)
+        except _ShiftYield:
+            bundle.coverage["yielded"] = True
+            bundle.warnings.append("急查先行，本次只取得部分資料。")
         except EMRCancelled:
             bundle.coverage.update(
                 cancelled=True,
@@ -436,9 +572,16 @@ class VGHReadOnlyAdapter:
                 f"{self._safe_error(exc)} 已保留部分資料；檢驗／報告範圍尚未完整。"
             )
         finally:
+            self._shift_read = False
+            self._should_yield = None
             self._active_budget = None
             self._result_histno = ""
-        if not bundle.records and not bundle.coverage.get("cancelled"):
+        bundle.coverage["available_lab_years"] = sorted(self._lab_years, reverse=True)
+        if shift:
+            bundle.coverage.update(failed_sources=sorted(failed_types), requests=budget.used)
+        if not bundle.records and not (
+            bundle.coverage.get("cancelled") or bundle.coverage.get("yielded")
+        ):
             raise IncompleteFetchError("沒有取得任何臨床資料；請勿把空白視為無異常。")
         if "vital_signs" in failed_types:
             bundle.warnings.append("生命徵象 TPR 未載入；須由床邊／護理系統補充，目前數值未知。")
@@ -456,6 +599,16 @@ class VGHReadOnlyAdapter:
     def _observe_lab_categories(
         self, soup: BeautifulSoup, page_url: str, patient: PatientSummary
     ) -> None:
+        for control in soup.find_all("select"):
+            if str(control.get("name", control.get("id", ""))).lower() == "resdtmonth":
+                for option in control.find_all("option", value=True):
+                    value = str(option["value"]).strip()
+                    if (
+                        re.fullmatch(r"(?:19|20)\d{2}", value)
+                        and not option.has_attr("disabled")
+                        and int(value) < datetime.now(EMR_TIMEZONE).year
+                    ):
+                        self._lab_years.add(int(value))
         found, rejected = lab_categories(soup, page_url, patient.histno)
         self._lab_navigation_rejected += rejected
         for code, label in found.items():
@@ -480,14 +633,16 @@ class VGHReadOnlyAdapter:
             source_type = {"DCHEM": "lab_chemistry", "DCBC": "lab_cbc"}.get(
                 code, f"lab_{code.lower()}"
             )
-            title = f"{self._lab_categories[code]}趨勢（近 {bundle.lookback_months} 個月）"
+            year = coverage.get("selected_year")
+            period = f"{year} 年" if year else f"近 {bundle.lookback_months} 個月"
+            title = f"{self._lab_categories[code]}趨勢（{period}）"
             queue = deque(
                 [
                     self._url(
                         "findResd",
                         resdtype=code,
                         histno=bundle.patient.histno,
-                        resdtmonth=str(bundle.lookback_months),
+                        resdtmonth=str(year or bundle.lookback_months),
                     )
                 ]
             )
@@ -526,6 +681,11 @@ class VGHReadOnlyAdapter:
                         continue
                     seen_content.add(fingerprint)
                     if record:
+                        if year:
+                            # A portal may silently fall back to a default interval.
+                            dates = source_dates(record.content)
+                            if not dates or any(day.year != year for day in dates):
+                                raise InterfaceChangedError("檢驗未能核對指定年度，已略過該頁。")
                         self._add_checked_record(bundle, record)
                         if record.status != "empty_unverified":
                             category_loaded = True
@@ -588,10 +748,17 @@ class VGHReadOnlyAdapter:
             warnings.append("TPR 未辨識到日期；無法確立量測新舊，請核對原表時間。")
         return warnings
 
-    def _fetch_report_history(self, bundle: PatientBundle, budget: _RequestBudget) -> None:
+    def _fetch_report_history(
+        self, bundle: PatientBundle, budget: _RequestBudget, *, recent: bool = False
+    ) -> None:
         """Exhaust returned annual index pages, then every safe report detail."""
         end = bundle.fetched_at.astimezone(EMR_TIMEZONE).date()
-        start = months_before(end, bundle.lookback_months or 12)
+        start = (
+            end - timedelta(days=2) if recent else months_before(end, bundle.lookback_months or 12)
+        )
+        selected_year = bundle.coverage.get("selected_year")
+        if selected_year:
+            start, end = date(selected_year, 1, 1), date(selected_year, 12, 31)
         candidates: dict[str, tuple[datetime | None, str, str]] = {}
         seen_rows: set[str] = set()
         unknown_dates = 0
@@ -631,6 +798,7 @@ class VGHReadOnlyAdapter:
                     if not same_result_scope(url, page.url, bundle.patient.histno):
                         raise InterfaceChangedError("報告索引回應離開已核對的病人／年度範圍。")
                     soup = BeautifulSoup(page.text, "html.parser")
+                    self._assert_identity(soup, page.url, bundle.patient, longitudinal=True)
                     self._observe_lab_categories(soup, page.url, bundle.patient)
                     table = soup.find(id="reslist")
                     if table is None:
@@ -767,7 +935,11 @@ class VGHReadOnlyAdapter:
                         bundle.warnings.append(
                             f"有 {rejected} 個報告分頁連結無法確認唯讀及同一範圍，已略過；索引尚未完整。"
                         )
-                    queue.extend(link for link in links if canonical_url(link) not in seen_urls)
+                    if recent and links:
+                        discovery_complete = False
+                        bundle.warnings.append("近期卡只讀報告索引首頁，仍有其他頁面可查。")
+                    else:
+                        queue.extend(link for link in links if canonical_url(link) not in seen_urls)
                     coverage["report_candidates"] = len(candidates)
                     self._notify(
                         f"已讀取 {coverage['report_index_pages']} 頁報告索引，找到 {len(candidates)} 份可讀明細。"
@@ -784,7 +956,11 @@ class VGHReadOnlyAdapter:
                     discovery_complete = False
                     bundle.warnings.append(f"歷史報告索引：{self._safe_error(exc)}")
         coverage["report_discovery_complete"] = discovery_complete
-        if unknown_dates:
+        if (recent or selected_year) and unknown_dates:
+            discovery_complete = False
+            coverage["report_discovery_complete"] = False
+            bundle.warnings.append(f"有 {unknown_dates} 列報告日期不明，未讀取這些明細。")
+        elif unknown_dates:
             bundle.warnings.append(
                 f"{unknown_dates} 列報告日期未辨識；仍嘗試讀取明細並保留日期未知，不假定屬於回溯範圍或當日。"
             )
@@ -794,6 +970,16 @@ class VGHReadOnlyAdapter:
             )
         oldest = datetime.min.replace(tzinfo=EMR_TIMEZONE)
         ordered = sorted(candidates.items(), key=lambda item: item[1][0] or oldest, reverse=True)
+        if recent or selected_year:
+            ordered = [item for item in ordered if item[1][0] is not None]
+        if recent:
+            # Preserve reverse chronological order within each group.
+            ordered.sort(key=lambda item: not re.search(r"培養|culture|microbio", item[1][1], re.I))
+            ordered = ordered[:3]
+            if len(ordered) < len(candidates):
+                bundle.warnings.append(
+                    "近期卡只讀近三日最多三份明細，優先培養；其餘請展開完整報告。"
+                )
         truncated = False
         for url, (when, title, precision) in ordered:
             self._check_cancelled()
@@ -804,6 +990,7 @@ class VGHReadOnlyAdapter:
                 if not same_report_identity(url, page.url, bundle.patient.histno):
                     raise InterfaceChangedError("報告回應離開已核對的唯讀明細範圍。")
                 soup = BeautifulSoup(page.text, "html.parser")
+                self._assert_identity(soup, page.url, bundle.patient, longitudinal=True)
                 detail = report_content(soup)
                 if detail is None:
                     raise InterfaceChangedError(
@@ -824,7 +1011,7 @@ class VGHReadOnlyAdapter:
                     source_record_id=sha256(canonical_url(page.url).encode()).hexdigest()[:20],
                     observed_at=when,
                     observed_precision=precision,
-                    status="status_unverified",
+                    status=self._report_stage(content),
                 )
                 self._add_checked_record(bundle, record)
                 coverage["report_loaded"] += 1
@@ -855,6 +1042,34 @@ class VGHReadOnlyAdapter:
             "只涵蓋目前頁面可發現的項目；未載入／未列出不等於沒有報告，final／pending 需核對原文。"
         )
 
+    @staticmethod
+    def _report_stage(content: str) -> str:
+        """Use explicit report-stage fields only; never infer results or ordering."""
+        stages = {
+            "preliminary": "preliminary",
+            "prelim": "preliminary",
+            "初報": "preliminary",
+            "初步報告": "preliminary",
+            "暫報": "preliminary",
+            "final": "final",
+            "終報": "final",
+            "最終報告": "final",
+            "正式報告": "final",
+            "pending": "pending",
+            "待報": "pending",
+            "待報告": "pending",
+        }
+        values = set()
+        for line in content.splitlines():
+            match = re.fullmatch(
+                r"(?:report[ ]+status|報告狀態|報告階段)[ :：\t]+([^\t:：]+)",
+                line.strip(),
+                re.I,
+            )
+            if match:
+                values.add(stages.get(match[1].strip().lower(), "status_unverified"))
+        return next(iter(values)) if len(values) == 1 else "status_unverified"
+
     def _fetch_record(
         self,
         budget: _RequestBudget,
@@ -883,23 +1098,14 @@ class VGHReadOnlyAdapter:
                 rejected,
                 sha256(str(soup.find(id="resdtable")).encode()).hexdigest(),
             )
+        # Mixed-stay menus can list historical encounters, but the page itself
+        # must not switch patients before emitting navigation or detail links.
+        self._assert_identity(soup, page.url, patient, longitudinal=True)
         self._observe_lab_categories(soup, page.url, patient)
         if source_type == "profile" and soup.find("table") is None:
             raise InterfaceChangedError("基本資料頁缺少預期表格。")
         final_page = page
-        if preferred_link_title:
-            anchor = soup.find("a", attrs={"title": preferred_link_title})
-            if anchor is None or not anchor.get("href"):
-                raise InterfaceChangedError(f"找不到 {preferred_link_title} 明細連結。")
-            detail_url = urljoin(page.url, str(anchor["href"]))
-            if not same_origin_https(detail_url, self.allowed_hosts):
-                raise InterfaceChangedError("病歷明細連結離開允許的院內網域。")
-            budget.consume()
-            final_page = self._get(detail_url)
-            soup = BeautifulSoup(final_page.text, "html.parser")
-            if source_type == "admission_note" and soup.find("pre") is None:
-                raise InterfaceChangedError("Admission note 明細缺少預期內容。")
-        elif source_type in {"progress_note", "medication"}:
+        if preferred_link_title or source_type in {"progress_note", "medication"}:
             anchor = self._clinical_detail_anchor(soup, patient, source_type)
             if anchor is None or not anchor.get("href"):
                 raise InterfaceChangedError("找不到目前 encounter 的明細連結。")
@@ -909,11 +1115,21 @@ class VGHReadOnlyAdapter:
             budget.consume()
             final_page = self._get(detail_url)
             soup = BeautifulSoup(final_page.text, "html.parser")
+            if source_type == "admission_note" and soup.find("pre") is None:
+                raise InterfaceChangedError("Admission note 明細缺少預期內容。")
             if source_type == "medication" and soup.find(id="udorder") is None:
                 raise InterfaceChangedError("用藥明細缺少預期結構 #udorder。")
             if source_type == "progress_note" and soup.find("table") is None:
                 raise InterfaceChangedError("Progress note 明細缺少預期表格。")
 
+        self._assert_identity(
+            soup,
+            final_page.url,
+            patient,
+            need_case=source_type
+            in {"vital_signs", "progress_note", "medication", "admission_note"},
+            longitudinal=source_type.startswith("lab_"),
+        )
         content = self._extract_clinical_text(soup)
         status = "available"
         if expected_id:
@@ -951,54 +1167,111 @@ class VGHReadOnlyAdapter:
             status=status,
         )
 
-    def _enter_patient_context(self, patient: PatientSummary, budget: _RequestBudget) -> None:
-        """Mirror the two-step context flow required before result endpoints."""
+    def _enter_patient_context(
+        self, patient: PatientSummary, budget: _RequestBudget
+    ) -> PatientSummary:
+        return self._verify_context(patient, budget, shift=False)
 
+    def validate_shift(self, patient: PatientSummary) -> PatientSummary:
+        """Revalidate a selected encounter before trusting a cached snapshot."""
+        self._require_login()
+        self._shift_read = True
+        budget = _RequestBudget(maximum=6)
+        self._active_budget = budget
+        try:
+            return self._verify_context(patient, budget, shift=True)
+        finally:
+            self._active_budget = None
+            self._shift_read = False
+
+    def _verify_context(
+        self, patient: PatientSummary, budget: _RequestBudget, *, shift: bool
+    ) -> PatientSummary:
+        if shift and not (patient.bed and patient.ward):
+            raise IncompleteFetchError("缺少病房或床號，請重新核對院內名單。")
         budget.consume()
         search = self._get(
             self._url(
                 "findPatient",
                 wd="0",
                 histno=patient.histno,
-                pidno="",
-                namec="",
-                drid="",
                 er="0",
                 bilqrta="0",
-                bilqrtdt="",
                 bildurdt="0",
                 other="0",
-                nametype="",
             )
         )
-        if patient.histno not in re.sub(r"\s", "", search.text):
-            raise IncompleteFetchError("病人 context 搜尋頁未能核對病歷號，已停止載入。")
+        try:
+            roster = self._parser.parse(search.text, search.url)
+        except InterfaceChangedError as exc:
+            raise IncompleteFetchError("病人 context 搜尋頁未能核對病歷號，已停止載入。") from exc
+        matches = [p for p in roster.patients if p.histno == patient.histno]
+        if (
+            len(matches) != 1
+            or roster.warnings
+            or roster.next_url
+            or roster.declared_total is not None
+            and roster.declared_total != len(roster.patients)
+        ):
+            raise IncompleteFetchError("無法唯一核對目前病歷號與住院，請更新名單。")
+        current = matches[0]
+        if (
+            (patient.case_no and current.case_no and patient.case_no != current.case_no)
+            or (patient.ward and patient.ward != current.ward)
+            or (patient.bed and patient.bed != current.bed)
+            or (patient.name and current.name and current.name != patient.name)
+        ):
+            raise IncompleteFetchError("名單、床位或住院序號已變動，已停止載入。")
         budget.consume()
         context = self._get(self._url("findEmr", histno=patient.histno))
-        if not clean_text(BeautifulSoup(context.text, "html.parser").get_text(" ", strip=True)):
+        soup = BeautifulSoup(context.text, "html.parser")
+        if not clean_text(soup.get_text(" ", strip=True)):
             raise IncompleteFetchError("病人 context 頁為空，已停止載入。")
-        self._observe_lab_categories(
-            BeautifulSoup(context.text, "html.parser"), context.url, patient
-        )
+        # Check the chart before probing any secondary selector, then check the
+        # resolved encounter as well, even when the original row lacked a case.
+        patient = replace(patient, case_no=current.case_no or patient.case_no)
+        self._assert_identity(soup, context.url, patient)
+        case_no = current.case_no or self._resolve_case_no(patient, budget)
+        if patient.case_no and patient.case_no != case_no:
+            raise IncompleteFetchError("無法再次核對住院序號，請更新名單。")
+        if not case_no and shift:
+            raise IncompleteFetchError("無法唯一核對本次住院，未進入背景讀取。")
+        if case_no and not patient.case_no:
+            patient = replace(patient, case_no=case_no)
+            self._assert_identity(soup, context.url, patient)
+        self._observe_lab_categories(soup, context.url, patient)
+        return patient
 
     def _resolve_case_no(self, patient: PatientSummary, budget: _RequestBudget) -> str:
         budget.consume()
         page = self._get(self._url("findPbv", histno=patient.histno))
         soup = BeautifulSoup(page.text, "html.parser")
-        candidates: list[str] = []
-        for option in soup.find_all("option"):
-            candidates.extend(
-                re.findall(
-                    r"(?:caseno|case)=([A-Za-z0-9-]{4,24})", str(option.get("value", "")), re.I
-                )
-            )
-        if not candidates:
-            candidates.extend(re.findall(r"(?:caseno|case)=([A-Za-z0-9-]{4,24})", page.text, re.I))
-        return candidates[0] if candidates else ""
+        self._assert_identity(soup, page.url, patient)
+        candidates: set[str] = set()
+        for option in soup.find_all("option", value=True):
+            raw = str(option["value"])
+            params = parse_qsl(urlparse(raw).query or raw.lstrip("?&"), keep_blank_values=True)
+            for key, value in params:
+                if key.lower() in {"histno", "hisid"} and value != patient.histno:
+                    return ""
+                if key.lower() in {"caseno", "case", "adicase"}:
+                    if re.search(r"已出院|結案|discharged", option.get_text(" ", strip=True), re.I):
+                        return ""
+                    if not re.fullmatch(r"[A-Za-z0-9-]{4,24}", value):
+                        return ""
+                    candidates.add(value)
+        return next(iter(candidates)) if len(candidates) == 1 else ""
 
     def _get(self, url: str) -> _FetchedPage:
         self._check_cancelled()
-        return self._raw_get(url, use_limiter=True)
+        try:
+            return self._raw_get(url, use_limiter=True)
+        except requests.Timeout:
+            # One idempotent retry, paced and accounted for like any other read.
+            self._check_cancelled()
+            if self._active_budget is not None:
+                self._active_budget.consume()
+            return self._raw_get(url, use_limiter=True)
 
     def _raw_get(self, url: str, *, use_limiter: bool) -> _FetchedPage:
         self._check_cancelled()
@@ -1016,7 +1289,11 @@ class VGHReadOnlyAdapter:
                 if use_limiter:
                     self._limiter.wait()
                 self._check_cancelled()
-                response = self.session.get(url, timeout=(10, 45), allow_redirects=not protected)
+                response = self.session.get(
+                    url,
+                    timeout=(4, 8) if self._shift_read else (10, 45),
+                    allow_redirects=not protected,
+                )
                 response.raise_for_status()
                 if not protected or response.status_code not in {301, 302, 303, 307, 308}:
                     break
@@ -1038,6 +1315,9 @@ class VGHReadOnlyAdapter:
                 if self._active_budget is not None:
                     self._active_budget.consume()
                 url = target
+        except requests.Timeout:
+            # A timeout is not evidence of a logout. Callers can preserve other sources.
+            raise
         except requests.RequestException as exc:
             if self._logged_in:
                 self._discard_session()
@@ -1164,22 +1444,82 @@ class VGHReadOnlyAdapter:
         return any(marker in lowered for marker in strong_markers)
 
     @staticmethod
+    def _matches_link(url: str, patient: PatientSummary, *, need_case: bool) -> bool:
+        found_case = False
+        for key, value in parse_qsl(urlparse(url).query, keep_blank_values=True):
+            key = key.lower()
+            if key in {"histno", "hisid", "phistnum", "adistno", "chartno", "mrn"}:
+                if value != patient.histno:
+                    return False
+            elif key in {"caseno", "case", "adicase", "case_no"}:
+                if not patient.case_no or value != patient.case_no:
+                    return False
+                found_case = True
+        return found_case or not need_case
+
+    @classmethod
+    def _assert_identity(
+        cls,
+        soup: BeautifulSoup,
+        url: str,
+        patient: PatientSummary,
+        *,
+        need_case: bool = False,
+        longitudinal: bool = False,
+    ) -> None:
+        # Check explicit header identifiers before minimization. Never infer patient
+        # identity from unlabeled digits buried in notes or result values.
+        if not cls._matches_link(url, patient, need_case=need_case):
+            raise InterfaceChangedError("回應的病歷號或住院序號不符，已略過。")
+        visible = soup.get_text(" ", strip=True)
+        charts = re.findall(
+            r"(?:病歷(?:號碼?|編號)|\bMRN|\bhistno|\bchart\s*no\.?)\s*[:：#]?\s*(\d{5,12})(?!\d)",
+            visible,
+            re.I,
+        )
+        if any(chart != patient.histno for chart in charts):
+            raise InterfaceChangedError("頁面病歷號與選取病人不符，已略過。")
+        if patient.name:
+            names = re.findall(
+                r"(?:病人姓名|患者姓名|\bpatient\s+name)\s*[:：]\s*([^\s|,;，；]+)", visible, re.I
+            )
+            if any(name != patient.name and not re.search(r"[○＊*]", name) for name in names):
+                raise InterfaceChangedError("頁面病人姓名與選取病人不符，已略過。")
+        if patient.case_no and not longitudinal:
+            cases = re.findall(
+                r"(?:住院序號|住院編號|住院號碼?|\bcase\s*no\.?)\s*[:：#]?\s*([a-z0-9-]{4,24})(?![a-z0-9-])",
+                visible,
+                re.I,
+            )
+            if any(case != patient.case_no for case in cases):
+                raise InterfaceChangedError("頁面住院序號不符，已略過。")
+
+    @classmethod
     def _clinical_detail_anchor(
-        soup: BeautifulSoup, patient: PatientSummary, source_type: str
+        cls, soup: BeautifulSoup, patient: PatientSummary, source_type: str
     ) -> Tag | None:
-        anchors = [
-            anchor
-            for anchor in soup.find_all("a", href=True)
-            if not str(anchor["href"]).startswith("#")
-        ]
-        if patient.case_no:
-            for anchor in anchors:
-                if patient.case_no in str(anchor["href"]):
+        if not patient.case_no:
+            return None
+        for anchor in soup.find_all("a", href=True):
+            href = str(anchor["href"])
+            if href.startswith("#") or not cls._matches_link(href, patient, need_case=True):
+                continue
+            if re.search(r"(?:delete|save|submit|update|insert|logout|write|remove)", href, re.I):
+                continue
+            parsed = urlparse(href)
+            target = (
+                parsed.path
+                + " "
+                + " ".join(
+                    value for key, value in parse_qsl(parsed.query) if key.lower() == "action"
+                )
+            )
+            if source_type == "admission_note":
+                if anchor.get("title") == "admnote":
                     return anchor
-        tokens = ("prg", "progress") if source_type == "progress_note" else ("ud", "order", "drug")
-        for anchor in anchors:
-            href = str(anchor["href"]).lower()
-            if any(token in href for token in tokens):
+            elif source_type == "progress_note" and re.search(r"prg|progress", target, re.I):
+                return anchor
+            elif source_type == "medication" and re.search(r"ud|order|drug", target, re.I):
                 return anchor
         return None
 

@@ -11,8 +11,9 @@ import io
 import re
 import secrets
 import threading
+import time
 from dataclasses import asdict
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from wardlens import __version__
@@ -24,10 +25,12 @@ from wardlens.llm.oauth import OpenRouterOAuth
 from wardlens.llm.openrouter import OpenRouterError
 from wardlens.llm.prompts import PromptBuilder, PromptEnvelope
 from wardlens.models import EMR_TIMEZONE, PatientBundle, PatientSummary
+from wardlens.security import personal
 from wardlens.security.deidentify import DataLeakRisk, clean_clinical_headers
 from wardlens.security.outbound import PreviewBlocked
 from wardlens.security.secrets import CredentialSecretStore, SecretStoreError
 from wardlens.services.ai import AIWorkflowService, PreparedRequest
+from wardlens.services.shift import ShiftQueue
 
 
 class UserError(ValueError):
@@ -82,6 +85,7 @@ class ClinicalSession:
         self.oauth = oauth or OpenRouterOAuth()
         self._lock = threading.RLock()
         self._cancel = threading.Event()
+        self._ai_cancel = threading.Event()
         self._trend_rows: dict[str, dict] = {}
         self._adapter_factory = adapter_factory or (
             lambda demo: DemoEMRAdapter() if demo else VGHReadOnlyAdapter(
@@ -89,7 +93,14 @@ class ClinicalSession:
         self.adapter = self._adapter_factory(self.settings.demo_mode)
         self._presenter = presenter
         self._closed = False
+        self.shift = ShiftQueue(self)
+        self._pin = ""
+        self._locked = False
+        self._attempts = 0
+        self._activity = time.monotonic()
+        self._probe = {}
         self._key = ""
+        self._temporary_key = False
         self.epoch = 0
         self.patients: dict[str, PatientSummary] = {}
         self.bundles: dict[str, PatientBundle] = {}
@@ -103,8 +114,10 @@ class ClinicalSession:
         self.busy = False
         self.status = "尚未登入"
         self.list_status = "尚未載入病人清單"
+        self._personal = personal.read_sealed()
         try:
-            self._key = self.secret_store.get("openrouter_api_key") or ""
+            if self._personal is None:
+                self._key = self.secret_store.get("openrouter_api_key") or ""
         except SecretStoreError:
             pass
 
@@ -119,6 +132,7 @@ class ClinicalSession:
 
     def _patient_view(self, key: str, patient: PatientSummary) -> dict:
         return {"id": key, "name": patient.name, "location": patient.location,
+                "ward":patient.ward,"bed":patient.bed,"case_no":patient.case_no,
                 "histno": patient.histno, "age": patient.age, "sex": patient.sex,
                 "loaded": patient.local_key in self.bundles}
 
@@ -135,7 +149,10 @@ class ClinicalSession:
         with self._lock:
             if self._closed:
                 raise UserError("WardLens 已結束，請重新開啟程式。", 409)
+            if self._is_locked():
+                return {"locked":True,"epoch":self.epoch}
             return copy.deepcopy({
+                "shift":self.shift.state(),"pin_set":bool(self._pin),
                 "version": __version__, "epoch": self.epoch, "logged_in": self.adapter.logged_in,
                 "demo": self.settings.demo_mode, "status": self.status, "busy": self.busy,
                 "patients": [self._patient_view(k, p) for k, p in self.patients.items()],
@@ -144,8 +161,9 @@ class ClinicalSession:
                 "overview": self.overview, "drafts": self.drafts, "answers": self.answers,
                 "job": self.job, "profiles": [asdict(self.settings.profile(k)) for k in DEFAULT_PROFILES],
                 "settings": {k: getattr(self.settings, k) for k in (
-                    "external_ai_enabled", "privacy_acknowledged", "require_zdr", "developer_mode", "lab_lookback_months")},
-                "has_api_key": bool(self._key), "snapshot_age_minutes": self._age(),
+                    "external_ai_enabled", "privacy_acknowledged", "require_zdr", "developer_mode", "lab_lookback_months", "shift_cache", "default_role", "default_doctor", "default_ward")},
+                "personal_package": self._personal is not None,
+                "has_api_key": bool(self._key), "temporary_key":self._temporary_key, "snapshot_age_minutes": self._age(),
             })
 
     def _save(self) -> None:
@@ -164,6 +182,7 @@ class ClinicalSession:
         self.overview = None
         self._trend_rows.clear()
         if patients:
+            self.shift.reset()
             self.patients.clear()
             self.bundles.clear()
             self.selected_id = ""
@@ -244,13 +263,14 @@ class ClinicalSession:
         return "操作未完成（WL-WEB-OP）；請重試或使用桌面備援。"
 
     def _job(self, kind: str, work, apply=None, *, workspace: str | None = None) -> dict:
-        if self.busy:
+        if self.busy or (self.shift.working and kind!="generate"):
             raise UserError("工作進行中，請完成或停止後再操作。", 409)
         job_id = secrets.token_urlsafe(16)
         epoch = self.epoch
         self.job = {"id": job_id, "kind": kind, "status": "running", "result": None, "error": ""}
         self.busy = True
-        self._cancel.clear()
+        cancellation = self._ai_cancel if kind=="generate" else self._cancel
+        cancellation.clear()
         self.status = "正在處理…"
 
         def worker() -> None:
@@ -258,7 +278,7 @@ class ClinicalSession:
                 with self._lock:
                     if self._closed or self.epoch != epoch:
                         return
-                    if self._cancel.is_set():
+                    if cancellation.is_set():
                         self.job["status"] = "cancelled"
                         if workspace:
                             self.answers[workspace]["status"] = "cancelled"
@@ -269,20 +289,22 @@ class ClinicalSession:
                         return
                     if apply:
                         result = apply(result)
-                    self.job.update(status="cancelled" if self._cancel.is_set() else "complete", result=result)
-                    self.status = "已停止" if self._cancel.is_set() else "完成"
+                    self.job.update(status="cancelled" if cancellation.is_set() else "complete", result=result)
+                    self.status = "已停止" if cancellation.is_set() else "完成"
             except Exception as exc:
                 with self._lock:
                     if not self._closed and self.epoch == epoch:
                         message = ("資料載入已停止；未完成的來源不能視為沒有資料。" if kind == "load"
-                                   else "生成已停止；以上內容不完整。") if self._cancel.is_set() else self._safe_error(exc)
-                        self.job.update(status="cancelled" if self._cancel.is_set() else "failed", error=message)
+                                   else "生成已停止；以上內容不完整。") if cancellation.is_set() else self._safe_error(exc)
+                        self.job.update(status="cancelled" if cancellation.is_set() else "failed", error=message)
                         self.status = message
                         if workspace:
-                            self.answers[workspace].update(status="cancelled" if self._cancel.is_set() else "incomplete", error=message)
+                            self.answers[workspace].update(status="cancelled" if cancellation.is_set() else "incomplete", error=message)
             finally:
                 with self._lock:
                     self.busy = False
+                    if kind == "load":
+                        self.shift.start_pending()
                     if self._closed:
                         try:
                             self.adapter.logout()
@@ -298,18 +320,44 @@ class ClinicalSession:
                 raise UserError("WardLens 已結束。", 409)
             if not isinstance(body, dict):
                 raise UserError("請使用 JSON object。")
-            if name == "cancel":
-                if self.busy and self.job and self.job["kind"] in {"generate", "load"}:
-                    self._cancel.set()
-                    if self.job["kind"] == "generate":
-                        self.ai.client.cancel()
-                    self.status = "正在停止；已送出的請求結束後不再繼續…"
-                return {}
             if name == "close":
                 self.close()
                 return {}
+            if name == "unlock":
+                pin = _text(body,"pin",12)
+                if not self._pin or not secrets.compare_digest(pin.encode(), self._pin.encode()):
+                    self._attempts += 1
+                    if self._attempts >= 5:
+                        self.close()
+                        raise UserError("已清除本班，請重新開啟程式。",403)
+                    raise UserError("本班 PIN 不符，連續五次錯誤會清除本班。",403)
+                self._attempts=0
+                self._locked=False
+                self._activity=time.monotonic()
+                return {}
+            if self._is_locked():
+                raise UserError("本班已鎖定。",403)
+            self._activity=time.monotonic()
+            if name=="activity":
+                return {}
+            if name=="lock":
+                self.lock_screen()
+                return {}
+            if self.shift.working and name in {"login","logout","search","load","shift_preferences","shift_purge","oauth","key_save","connection","models","browser_probe","browser_prepare"}:
+                raise UserError("請先完成或取消本班讀取，再更換名單或載入完整資料。",409)
+            if name == "cancel":
+                if self.busy and self.job and self.job["kind"] in {"generate", "load"}:
+                    if self.job["kind"] == "generate":
+                        self._ai_cancel.set()
+                        self.ai.client.cancel()
+                    else:
+                        self._cancel.set()
+                    self.status = "正在停止；已送出的請求結束後不再繼續…"
+                return {}
             read_during_generation = name in {"source_detail", "source_search", "trend_detail"} and self.job and self.job["kind"] == "generate"
-            if self.busy and not read_during_generation:
+            shift_operation = (name in {"shift_enqueue","shift_cancel","shift_todo","shift_done","shift_report"}
+                               and self.job and self.job["kind"] in {"load","generate"})
+            if self.busy and not read_during_generation and not shift_operation:
                 raise UserError("工作進行中，請等待完成或先停止目前工作。", 409)
             handler = getattr(self, "_action_" + name, None)
             if handler is None or not re.fullmatch(r"[a-z_]{1,40}", name):
@@ -319,8 +367,22 @@ class ClinicalSession:
     def _action_login(self, body: dict) -> dict:
         demo = _boolean(body, "demo")
         username, password = _text(body, "username", 300), _text(body, "password", 1000)
+        pin = _text(body,"pin",12)
+        if (pin or not demo) and not re.fullmatch(r"[0-9]{6,12}",pin):
+            raise UserError("請設定 6 至 12 位數字作為本班 PIN，僅保留在記憶體。")
+        if self._temporary_key and (self.adapter.logged_in or self.shift.operator):
+            self._key=""
+            self._temporary_key=False
         self.adapter.logout()
         self._clear(patients=True)
+        self._probe.clear()
+        self._pin = pin
+        self._attempts = 0
+        self.shift.operator = username.strip() if not demo else ""
+        self.shift.cache = None
+        if self.settings.shift_cache and not demo:
+            from wardlens.services.shift_cache import ShiftCache
+            self.shift.cache=ShiftCache(enabled=True)
         self.settings.demo_mode = demo
         self._save()
         self.adapter = self._adapter_factory(demo)
@@ -330,6 +392,12 @@ class ClinicalSession:
     def _action_logout(self, body: dict) -> dict:
         self.adapter.logout()
         self._clear(patients=True)
+        self.shift.operator = self._pin = ""
+        self.shift.cache = None
+        self._probe.clear()
+        if self._temporary_key:
+            self._key=""
+            self._temporary_key=False
         self.status = "已登出並清除記憶體資料"
         return {}
 
@@ -338,9 +406,14 @@ class ClinicalSession:
             raise UserError("請先登入；Demo 可直接登入。")
         doctor, ward = _text(body, "doctor_id", 200), _text(body, "ward", 200)
         histnos = [s for s in re.split(r"[\s,，;；]+", _text(body, "histnos", 3000)) if s]
+        if not self.settings.demo_mode and not (doctor.strip() or ward.strip() or histnos):
+            raise UserError("請輸入醫師燈號、病房或指定病歷號。")
         self._clear(patients=True)
 
         def apply(result):
+            role = body.get("role")
+            if role in ("resident","attending") and doctor and not histnos:
+                self._probe[role] = {"count":len(result.patients),"complete":bool(result.complete)}
             self.patients = {f"patient-{i}": p for i, p in enumerate(result.patients, 1)}
             self.list_status = f"{len(result.patients)} 人｜" + ("清單完整" if result.complete else "清單不完整")
             if result.warnings:
@@ -365,8 +438,12 @@ class ClinicalSession:
         if not self.current_patient or not self.adapter.logged_in:
             raise UserError("請先登入並選取病人。")
         months = _integer(body, "months")
-        if months not in {1, 3, 6, 12}:
-            raise UserError("回溯月份請選 1、3、6 或 12。")
+        if months not in {1, 3, 6, 12, 24}:
+            raise UserError("回溯月份請選 1、3、6、12 或 24。")
+        year = body.get("history_year")
+        if year is not None and (type(year) is not int or not self.current_bundle or
+                year not in self.current_bundle.coverage.get("available_lab_years", [])):
+            raise UserError("請選取本次院內頁面提供的年度。")
         self.settings.lab_lookback_months = months
         self._save()
         patient = self.current_patient
@@ -374,13 +451,20 @@ class ClinicalSession:
         def apply(bundle):
             if not bundle.records and bundle.coverage.get("cancelled"):
                 return {"partial": True}
-            self.bundles[patient.local_key] = bundle
+            if bundle.patient.histno != patient.histno or (patient.case_no and bundle.patient.case_no != patient.case_no):
+                raise UserError("本次住院已變更，請重新查詢。")
+            for task in self.shift.jobs.values():
+                if task.patient_id==self.selected_id and not task.patient.case_no:
+                    task.patient=bundle.patient
+            self.patients[self.selected_id]=bundle.patient
+            self.bundles[bundle.patient.local_key] = bundle
             self._fill(bundle)
             # Reused source IDs refer to a new snapshot even for the same patient.
             self.epoch += 1
             return {"partial": bool(bundle.coverage.get("cancelled"))}
 
-        return self._job("load", lambda: self.adapter.fetch_patient_bundle(patient), apply)
+        return self._job("load", lambda: self.adapter.fetch_patient_bundle(patient,history_year=year)
+                         if year else self.adapter.fetch_patient_bundle(patient), apply)
 
     def _action_draft(self, body: dict) -> dict:
         name = self._workspace(body, exact_revision=False)
@@ -528,13 +612,13 @@ class ClinicalSession:
         epoch = self.epoch
 
         def work():
-            if self._closed or self._cancel.is_set():
+            if self._closed or self._ai_cancel.is_set():
                 return {}
-            stream = self.ai.stream(key, prepared, profile, require_zdr=require_zdr, cancel_event=self._cancel)
+            stream = self.ai.stream(key, prepared, profile, require_zdr=require_zdr, cancel_event=self._ai_cancel)
             try:
                 for event in stream:
                     with self._lock:
-                        if self._closed or self._cancel.is_set() or self.epoch != epoch:
+                        if self._closed or self._ai_cancel.is_set() or self.epoch != epoch:
                             break
                         if event.delta:
                             self.answers[name]["text"] += event.delta
@@ -542,7 +626,7 @@ class ClinicalSession:
                 stream.close()
             with self._lock:
                 if not self._closed and self.epoch == epoch:
-                    self.answers[name]["status"] = "cancelled" if self._cancel.is_set() else "complete"
+                    self.answers[name]["status"] = "cancelled" if self._ai_cancel.is_set() else "complete"
             return {}
 
         return self._job("generate", work, workspace=name)
@@ -561,30 +645,60 @@ class ClinicalSession:
         self._invalidate()
         return {}
 
-    def _save_key(self, key: str) -> dict:
+    def _action_personal_get(self, body: dict) -> dict:
+        if not self._personal:
+            raise UserError("未找到有效的個人金鑰，請重新製作個人版。")
+        return {"sealed": self._personal}
+
+    def _action_personal_build(self, body: dict) -> dict:
+        sealed = _text(body, "sealed", 768)
+        if body.get("confirm") is not True or self.adapter.logged_in or self.patients:
+            raise UserError("請先登出院內或 Demo，再製作個人版。")
+        try:
+            personal.validate(sealed)
+        except ValueError:
+            raise UserError("需要有效的加密金鑰。") from None
+
+        def build():
+            try:
+                filename = personal.make_personal(sealed)
+            except Exception:
+                raise UserError("無法建立個人版。請使用新解壓的官方 ZIP，並確認資料夾可寫入。") from None
+            return {"text": f"個人版已建立在 WardLens.exe 旁，檔名為 {filename}。請只存放在私人位置。"}
+
+        return self._job("personal_build", build)
+
+    def _save_key(self, key: str, temporary: bool=False) -> dict:
+        temporary = temporary or self._personal is not None
         value = key.strip()
         self.ai.client.verify_key(value)
         with self._lock:
             if self._closed:
                 return {}
-            self.secret_store.set("openrouter_api_key", value)
+            if not temporary:
+                self.secret_store.set("openrouter_api_key", value)
+            self._temporary_key=temporary
             self._key = value
+        if temporary:
+            return {"text":"OpenRouter 已連接，僅保留於本班記憶體。"}
         return {"text": "OpenRouter 已連接；key 已存入 Windows Credential Manager。"}
 
     def _action_key_save(self, body: dict) -> dict:
         key = _text(body, "key", 5000).strip()
         if not key.startswith("sk-or-") or len(key) < 30:
             raise UserError("這段內容不像 OpenRouter API key。")
-        return self._job("key_save", lambda: self._save_key(key))
+        return self._job("key_save", lambda: self._save_key(key,body.get("temporary") is True))
 
     def _action_key_delete(self, body: dict) -> dict:
-        self.secret_store.delete("openrouter_api_key")
+        if not self._temporary_key and self._personal is None:
+            self.secret_store.delete("openrouter_api_key")
+        self._temporary_key = False
         self._key = ""
         self._invalidate()
         return {}
 
     def _action_oauth(self, body: dict) -> dict:
-        return self._job("oauth", lambda: self._save_key(self.oauth.connect()))
+        return self._job("oauth", lambda: self._save_key(self.oauth.connect(),body.get("temporary") is True))
 
     def _action_connection(self, body: dict) -> dict:
         if not self._key:
@@ -667,7 +781,11 @@ class ClinicalSession:
             if self._closed:
                 return
             self._closed = True
+            self.shift.operator = self._pin = ""
+            self.shift.cache = None
+            self._probe.clear()
             self._cancel.set()
+            self._ai_cancel.set()
             self._key = ""
             self._clear(patients=True)
             self.status = "已結束"
@@ -679,3 +797,146 @@ class ClinicalSession:
                 self.adapter.logout()
             except Exception:
                 pass
+
+    def _is_locked(self):
+        if self._pin and time.monotonic() - self._activity >= 120:
+            self.lock_screen()
+        return self._locked
+
+    def lock_screen(self):
+        with self._lock:
+            if self._pin:
+                self._locked = True
+                self._invalidate()
+
+    def _action_shift_preferences(self, body):
+        ward, doctor, role = (_text(body, k, 30).strip() for k in ("ward", "doctor_id", "role"))
+        if role not in ("resident", "attending") or not all(
+            re.fullmatch(r"[A-Za-z0-9_-]{0,20}", v) for v in (ward, doctor)
+        ):
+            raise UserError("請確認病房與燈號格式。")
+        from wardlens.services.shift_cache import ShiftCache
+
+        enabled = _boolean(body, "cache")
+        cache = ShiftCache(enabled=enabled)
+        if enabled and not cache.available:
+            raise UserError("此電腦無法啟用 Windows 個人加密暫存。")
+        if not enabled and self.settings.shift_cache:
+            self._action_shift_purge({})
+        self.settings.shift_cache = enabled
+        self.settings.default_ward = ward
+        self.settings.default_doctor = doctor
+        self.settings.default_role = role
+        self._save()
+        self.shift.cache = cache if enabled and not self.settings.demo_mode else None
+        return {}
+
+    def _action_shift_purge(self, body):
+        from wardlens.services.shift_cache import ShiftCache
+
+        if not ShiftCache().purge():
+            raise UserError("未能清除暫存，請確認 Windows 權限。")
+        for job in self.shift.jobs.values():
+            if job.history:
+                job.summary = {}
+                job.status = "cancelled"
+        return {}
+
+    def _action_shift_enqueue(self, body):
+        self._require_epoch(body)
+        return self.shift.enqueue(
+            body.get("patient_ids"),
+            _boolean(body, "urgent"),
+            body.get("refresh") is True,
+            body.get("history") is True,
+        )
+
+    def _shift_item(self, body):
+        job = self.shift.jobs.get(_text(body, "id", 60))
+        if not job or self.patients.get(job.patient_id) != job.patient:
+            raise UserError("本班名單已更新，請重新選床。", 409)
+        return job
+
+    def _action_shift_cancel(self, body):
+        job = self._shift_item(body)
+        if job.status in {"queued", "running"}:
+            job.status = "cancelled"
+            if job is self.shift.active:
+                self._cancel.set()
+        return {}
+
+    def _action_shift_open(self, body):
+        job = self._shift_item(body)
+        if job.status not in {"complete", "partial"} or not job.bundle:
+            raise UserError("請先取得本次住院資料。")
+        self._clear()
+        self.selected_id = job.patient_id
+        self.bundles[job.bundle.patient.local_key] = job.bundle
+        self._fill(job.bundle)
+        return {}
+
+    def _action_shift_todo(self, body):
+        job = self._shift_item(body)
+        minutes = _integer(body, "minutes")
+        text = _text(body, "text", 150).strip()
+        if not text or not 0 <= minutes <= 1440 or len(job.todos) >= 30:
+            raise UserError("每張卡最多 30 件，請輸入待辦與 0 至 1440 分鐘。")
+        due = datetime.now(EMR_TIMEZONE) + timedelta(minutes=minutes)
+        job.todos.append(
+            {
+                "id": secrets.token_urlsafe(10),
+                "text": text,
+                "due": due.isoformat() if minutes else "",
+                "done": False,
+            }
+        )
+        return {}
+
+    def _action_shift_done(self, body):
+        for item in self._shift_item(body).todos:
+            if item["id"] == body.get("todo_id"):
+                item["done"] = True
+                return {}
+        raise UserError("待辦已失效。")
+
+    def _action_shift_report(self, body):
+        # Closed schema: only counts and flags, never EMR strings, free text or timestamps.
+        patients = list(self.patients.values())
+        return {
+            "report": {
+                "version": __version__,
+                "demo": self.settings.demo_mode,
+                "role_search": dict(self._probe),
+                "roster_size": len(patients),
+                "ward_and_bed": sum(bool(p.ward and p.bed) for p in patients),
+                "has_encounter": sum(bool(p.case_no) for p in patients),
+                "single_load": {
+                    "year_options": len(self.current_bundle.coverage.get("available_lab_years", []))
+                    if self.current_bundle
+                    else 0,
+                    "year_selected": bool(
+                        self.current_bundle and self.current_bundle.coverage.get("selected_year")
+                    ),
+                    "two_years": bool(
+                        self.current_bundle and self.current_bundle.lookback_months == 24
+                    ),
+                },
+                "jobs": dict(self.shift.counts),
+                "cache_available": bool(self.shift.cache and self.shift.cache.available),
+                "sources": {
+                    kind: sum(
+                        bool(j.bundle and j.bundle.records_of(kind))
+                        for j in self.shift.jobs.values()
+                    )
+                    for kind in (
+                        "vital_signs",
+                        "medication",
+                        "admission_note",
+                        "report_index",
+                        "report",
+                        "lab_cbc",
+                        "lab_chemistry",
+                    )
+                },
+            }
+        }

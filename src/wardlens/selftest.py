@@ -104,10 +104,10 @@ def run_vgh_adapter_self_test() -> None:
     """Exercise the real parser with fabricated pages and no network requests."""
 
     pages = {
-        "findPatient": "<table id='patlist'><tr><td>90000001</td></tr></table>",
+        "findPatient": "<table id='patlist'><tr><th>病歷號</th><th>住院序號</th><th>病房</th><th>床號</th></tr><tr><td>90000001</td><td>SYNTH001</td><td>D101</td><td>01</td></tr></table>",
         "findEmr": "<div>Synthetic patient context</div>",
         "findPba": "<table><tr><td>Birth date</td><td>039/01/02</td></tr></table>",
-        "findAdm": "<a title='admnote' href='?action=admissionDetail'>Note</a>",
+        "findAdm": "<a title='admnote' href='?action=admissionDetail&caseno=SYNTH001'>Note</a>",
         "admissionDetail": "<pre>115/10/16 Synthetic admission note</pre>",
         "findPrg": "<a href='?action=progressDetail&caseno=SYNTH001'>Progress</a>",
         "progressDetail": "<table><tr><td>058/12/31 Synthetic old source</td></tr></table>",

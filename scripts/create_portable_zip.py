@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import zipfile
 from pathlib import Path
 
@@ -23,6 +25,7 @@ def create_portable_zip(package_root: Path, output: Path) -> None:
         compresslevel=9,
         strict_timestamps=True,
     ) as archive:
+        inventory = {}
         for source in sorted(package_root.rglob("*")):
             if source.is_symlink():
                 raise SystemExit(f"Symlinks are forbidden in the portable package: {source}")
@@ -30,7 +33,13 @@ def create_portable_zip(package_root: Path, output: Path) -> None:
                 continue
             relative = source.relative_to(package_root)
             archive_name = (Path(package_root.name) / relative).as_posix()
-            archive.write(source, archive_name)
+            if relative.as_posix().lower().endswith((".wlkey", ".zip", "portable-files.json")):
+                raise SystemExit("Private bundles or previous inventories are forbidden.")
+            data = source.read_bytes()
+            inventory[relative.as_posix()] = hashlib.sha256(data).hexdigest()
+            archive.writestr(archive_name, data)
+        if "WardLens.exe" in inventory:
+            archive.writestr(f"{package_root.name}/PORTABLE-FILES.json", json.dumps(inventory))
 
 
 def main() -> None:

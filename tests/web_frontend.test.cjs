@@ -267,6 +267,7 @@ async function browserHarness(handleAction) {
     removeAttribute(key) { delete this.attributes[key]; }
     addEventListener(name, handler) { (this.listeners[name] ||= []).push(handler); }
     insertBefore(node, reference) { this.children.splice(Math.max(0, this.children.indexOf(reference)), 0, node); }
+    querySelectorAll() { return []; }
     showModal() { this.open = true; }
     close() { this.open = false; }
     async dispatch(name) { for (const handler of this.listeners[name] || []) await handler({preventDefault() {}}); }
@@ -286,9 +287,9 @@ async function browserHarness(handleAction) {
     node.checked = /\bchecked\b/.test(match[2]);
   }
   const draft = profile => ({revision: 1, data: "existing data", question: "", workflow: "rounding", profile, privacy: {automatic: true, replacement_count: 2, residual_count: 0}});
-  const server = {epoch: 4, version: "test", busy: false, logged_in: true, demo: true, selected_id: "patient-1", selected: {name: "Synthetic", age: "40"}, patients: [], list_status: "", status: "Ready", snapshot_age_minutes: 0, profiles: [{key: "fast", label: "Fast", model: "synthetic", reasoning_effort: "low"}, {key: "emergency_fast", label: "Emergency", model: "synthetic", reasoning_effort: "low"}], drafts: {rounding: draft("fast"), emergency: draft("emergency_fast")}, answers: {rounding: {status: "idle", text: ""}, emergency: {status: "idle", text: ""}}, settings: {lab_lookback_months: 12}, overview: null};
+  const server = {shift:{jobs:[],working:false},epoch: 4, version: "test", busy: false, logged_in: true, demo: true, selected_id: "patient-1", selected: {name: "Synthetic", age: "40"}, patients: [], list_status: "", status: "Ready", snapshot_age_minutes: 0, profiles: [{key: "fast", label: "Fast", model: "synthetic", reasoning_effort: "low"}, {key: "emergency_fast", label: "Emergency", model: "synthetic", reasoning_effort: "low"}], drafts: {rounding: draft("fast"), emergency: draft("emergency_fast")}, answers: {rounding: {status: "idle", text: ""}, emergency: {status: "idle", text: ""}}, settings: {lab_lookback_months: 12}, overview: null};
   const context = {
-    document: doc, window: {WardLensMarkdown: markdown, addEventListener() {}, confirm: () => true}, location: {hash: "#synthetic-local-token", pathname: "/"}, history: {replaceState() {}}, navigator: {}, AbortController,
+    document: doc, window: {WardLensMarkdown: markdown, renderShift() {}, addEventListener() {}, confirm: () => true}, location: {hash: "#synthetic-local-token", pathname: "/"}, history: {replaceState() {}}, navigator: {}, AbortController,
     setTimeout(fn, delay) { const id = ++timerSequence; timers.set(id, {fn, delay}); return id; }, clearTimeout(id) { timers.delete(id); },
     async fetch(url, options) {
       const body = options.body ? JSON.parse(options.body) : null; requests.push({url, body});
@@ -455,4 +456,19 @@ test("bundled frontend has no browser persistence, HTML sink or remote asset dep
   assert.doesNotMatch(css, /@import|url\(/);
   assert.doesNotMatch(html + app, /開啟瀏覽器介面/);
   assert.match(html, /開啟工作台/);
+});
+
+test("private copy uses randomized authenticated envelopes, no plaintext or password in output", async () => {
+  const vault = require(path.join(assets, "keyfile.js"));
+  const key = "sk-or-" + "a".repeat(64), pass = "synthetic-river-明月-3300";
+  const a = await vault.seal(key, pass), b = await vault.seal(key, pass);
+  assert.notEqual(a,b);
+  assert.ok(!a.includes(key) && !a.includes(pass));
+  assert.equal(await vault.open(a,pass),key);
+  await assert.rejects(vault.open(a,pass + "!"));
+  await assert.rejects(vault.open(a.slice(0,60)+(a[60]==="x"?"z":"x")+a.slice(61),pass));
+  await assert.rejects(vault.open("invalid",pass));
+  await assert.rejects(vault.seal(key,"123456"));
+  await assert.rejects(vault.seal(key,"1234567890123456"));
+  await assert.rejects(vault.seal("invalid",pass));
 });

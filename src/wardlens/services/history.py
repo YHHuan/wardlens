@@ -94,6 +94,10 @@ def coverage_summary(record: SourceRecord, *, relative_to: date | None = None) -
 
 
 def window_description(bundle: PatientBundle, *, relative: bool = False) -> str:
+    if year := bundle.coverage.get("selected_year"):
+        return f"指定 {year} 年檢驗及報告，病歷、生命徵象仍來自本次住院。實際涵蓋依來源而定。"
+    if bundle.coverage.get("shift"):
+        return "值班重點快照，檢驗近一月首批、報告近三日部分明細；急查不含報告。"
     if bundle.lookback_months is None:
         return "歷史查詢範圍未建立"
     end = bundle.fetched_at.astimezone(EMR_TIMEZONE).date()

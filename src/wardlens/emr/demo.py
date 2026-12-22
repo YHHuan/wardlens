@@ -44,6 +44,15 @@ class DemoEMRAdapter:
             warnings=["目前為合成資料 Demo；未連線院內系統。"],
         )
 
+    def validate_shift(self, patient):
+        return patient
+
+    def fetch_shift(self, patient, *, urgent=False, on_vitals=None, should_yield=None):
+        bundle = self.fetch_patient_bundle(patient)
+        if on_vitals:
+            on_vitals(bundle)
+        return bundle
+
     def fetch_patient_bundle(self, patient: PatientSummary) -> PatientBundle:
         item = next(item for item in self._payload["patients"] if item["histno"] == patient.histno)
         records = []

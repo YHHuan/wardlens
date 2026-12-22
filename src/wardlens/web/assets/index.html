@@ -7,6 +7,9 @@
   <title>WardLens · 查房工作台</title>
   <link rel="stylesheet" href="/assets/app.css">
   <script defer src="/assets/markdown.js"></script>
+  <link rel="stylesheet" href="/assets/shift.css">
+  <script defer src="/assets/shift.js"></script>
+  <script defer src="/assets/keyfile.js"></script>
   <script defer src="/assets/app.js"></script>
 </head>
 <body>
@@ -18,10 +21,30 @@
       <p class="muted">病人資料不會儲存在這個網頁；重新連線後可帶入程式記憶體中的資料。</p>
     </div>
   </div>
+  <div id="locked-screen" class="connection-screen" hidden>
+    <form class="connection-card" id="unlock-form" autocomplete="off">
+      <h1>本班已鎖定</h1><p>工作仍在本機進行。連續五次輸入錯誤將清除本班。PIN 僅鎖畫面，共用電腦交接請結束本班。</p>
+      <label>本班 PIN<input type="password" inputmode="numeric" id="unlock-pin" autocomplete="new-password" maxlength="12" required></label>
+      <p id="unlock-error" role="alert"></p>
+      <button class="primary" type="submit">回到本班</button>
+      <button type="button" id="end-locked">結束並清除本班</button>
+    </form>
+  </div>
+  <dialog id="private-dialog">
+    <form id="private-unlock" autocomplete="off">
+      <h2>解鎖本班 OpenRouter</h2>
+      <p>通關片語只用於本機解密。解鎖後會向 OpenRouter 驗證金鑰，這一步不含病歷。</p>
+      <label>個人版通關片語<input type="password" id="private-password" maxlength="256" required autocomplete="new-password"></label>
+      <p id="private-error" class="danger-text" role="alert"></p>
+      <div class="button-row"><button type="submit" class="primary" data-idle>解鎖並連接</button><button type="button" id="private-skip" data-idle>先用本機整理</button></div>
+    </form>
+  </dialog>
   <div id="app-shell">
     <header class="app-header">
       <div class="brand"><span class="brand-mark" aria-hidden="true">W</span><span>WardLens <small id="version"></small></span></div>
       <p class="header-status" id="status" role="status" aria-live="polite">正在連線…</p>
+      <button type="button" id="open-private" class="primary" hidden data-idle>解鎖 AI</button>
+      <button id="lock-now" class="quiet" type="button" hidden>暫離鎖定</button>
       <button id="close-app" class="quiet danger-text" type="button">結束 WardLens</button>
     </header>
     <div class="app-layout">
@@ -32,6 +55,7 @@
             <label class="check"><input id="demo" type="checkbox" checked data-idle>使用合成資料 Demo</label>
             <div class="login-fields">
               <label for="username">入口網帳號</label><input id="username" name="wardlens-user" autocomplete="off" spellcheck="false" data-idle>
+              <label for="shift-pin">本班 PIN · 暫離時解鎖</label><input id="shift-pin" type="password" inputmode="numeric" placeholder="自訂 6–12 位數字" autocomplete="new-password" maxlength="12" data-idle>
               <label for="password">密碼</label><input id="password" name="wardlens-password" type="password" autocomplete="new-password" data-idle>
             </div>
             <div class="button-row"><button id="login-button" class="primary" type="submit" data-idle>登入</button><button id="logout-button" type="button" data-idle>登出清除</button></div>
@@ -39,7 +63,12 @@
         </details>
         <form id="search-form" class="patient-search" autocomplete="off">
           <h2>病人清單</h2>
+          <select id="doctor-role" aria-label="燈號角色" data-idle><option value="resident">住院醫師燈號</option><option value="attending">主治醫師燈號</option></select>
           <div class="two-fields"><label>醫師燈號<input id="doctor-id" autocomplete="off" data-idle></label><label>病房<input id="ward" autocomplete="off" data-idle></label></div>
+          <details class="compact"><summary>記住清單偏好</summary>
+            <p>兩種燈號都查院內醫師欄，請核對名單。只儲存角色、燈號與病房，不存帳密或病歷號。</p>
+            <button id="save-defaults" type="button">記住目前欄位</button><button id="forget-defaults" type="button">清除</button>
+          </details>
           <details class="compact"><summary>以病歷號查詢</summary><label class="sr-only" for="histnos">病歷號，以逗號或空白分隔</label><textarea id="histnos" rows="2" placeholder="以逗號或空白分隔" autocomplete="off" data-idle></textarea></details>
           <button id="search-button" type="submit" class="full-width" data-idle>載入病人清單</button>
         </form>
@@ -50,19 +79,22 @@
         <div class="sidebar-footer"><button id="export-docx" type="button" class="quiet" data-idle>匯出 Word</button><button id="export-csv" type="button" class="quiet" data-idle>匯出 CSV</button></div>
       </aside>
       <main class="main">
-        <div class="patient-heading">
+        <div class="patient-heading" id="patient-heading">
           <div><p class="eyebrow">目前病人</p><h1 id="selected-patient">選取病人，開始整理</h1><p id="snapshot" class="muted">只在選取後載入資料</p></div>
-          <div class="load-controls"><label>回溯<select id="lookback" data-idle><option value="1">1 個月</option><option value="3">3 個月</option><option value="6">6 個月</option><option value="12" selected>1 年</option></select></label><button id="load-patient" class="primary" type="button" data-idle>載入 / 更新資料</button><button id="cancel-load" class="quiet danger-text" type="button" hidden>停止載入</button></div>
+          <div class="load-controls"><label>回溯<select id="lookback" data-idle><option value="1">1 個月</option><option value="3">3 個月</option><option value="6">6 個月</option><option value="12" selected>1 年</option><option value="24">2 年</option></select></label><button id="load-patient" class="primary" type="button" data-idle>載入 / 更新資料</button><button id="cancel-load" class="quiet danger-text" type="button" hidden>停止載入</button></div>
         </div>
+        <p id="scope-note" class="muted" hidden></p>
         <p id="load-progress" class="load-progress" role="status" hidden></p>
         <div id="notice" class="notice" role="alert" hidden><span id="notice-text"></span><button id="dismiss-notice" type="button" class="quiet" aria-label="關閉提示">×</button></div>
         <nav class="tabs" aria-label="工作區">
-          <button type="button" data-tab="rounding" class="active" aria-current="page">查房前整理</button>
+          <button type="button" data-tab="shift" class="active" aria-current="page">本班工作台</button>
+          <button type="button" data-tab="rounding">查房前整理</button>
           <button type="button" data-tab="emergency">急症處置</button>
           <button type="button" data-tab="settings">設定</button>
-          <button type="button" data-tab="browser">瀏覽器測試</button>
+          <button type="button" data-tab="browser">院內測試</button>
         </nav>
-        <section id="tab-rounding" class="tab-panel">
+        <section id="tab-shift" class="tab-panel"><div id="shiftRoot"></div></section>
+        <section id="tab-rounding" class="tab-panel" hidden>
           <div id="overview" class="overview"><div class="empty-state"><h2>先看變化，再決定要問什麼</h2><p>載入病人後，這裡會整理生命徵象、待辦與檢驗趨勢。WBC、Hb、PLT 優先顯示，詳細時間和來源可展開。</p></div></div>
           <div id="rounding-workspace"></div>
         </section>
@@ -71,9 +103,28 @@
           <div id="emergency-workspace"></div>
         </section>
         <section id="tab-settings" class="tab-panel settings-panel" hidden>
-          <div class="section-heading"><div><h2>OpenRouter 與資料傳送</h2><p class="muted">Key 留在 Windows 認證管理員，不會回傳到網頁。</p></div><span id="key-state" class="connection-label">尚未設定</span></div>
+          <section class="brief-section">
+            <h2>個人電腦暫存</h2>
+            <p>共用 Windows 帳戶請保持關閉。開啟後僅保存近期卡的部分量測值、單位及時間，Windows 加密，24 小時內可讀。停用時一併清除，過期資料下次存取時清理。</p>
+            <label class="check"><input type="checkbox" id="shift-cache-opt">這是個人 Windows 帳戶，允許加密暫存</label>
+            <div class="button-row"><button id="save-cache" type="button">儲存暫存設定</button><button id="purge-cache" type="button">清除電腦暫存</button></div>
+          </section>
+          <div class="section-heading"><div><h2>OpenRouter 與資料傳送</h2><p class="muted">共用 Windows 帳戶請勿永久儲存個人金鑰。</p></div><span id="key-state" class="connection-label">尚未設定</span></div>
+          <details class="section-details" id="private-options">
+            <summary>製作個人版 ZIP · 換電腦只輸入通關片語</summary>
+            <p>在可信任的個人電腦登出 Demo 或院內系統後製作。整包只供自己使用，請勿公開。忘記片語需用原 Key 重新製作。</p>
+            <form id="private-create" autocomplete="off">
+              <label>OpenRouter API key<input id="private-key" type="password" maxlength="512" required autocomplete="new-password"></label>
+              <label>獨立通關片語 · 至少 14 字，請勿使用院內密碼或本班 PIN<input id="private-new" type="password" maxlength="256" required autocomplete="new-password"></label>
+              <label>再輸入一次通關片語<input id="private-repeat" type="password" maxlength="256" required autocomplete="new-password"></label>
+              <button class="primary" id="private-build" type="submit" data-idle>離線建立個人版 ZIP</button>
+              <p id="private-result" role="status"></p>
+            </form>
+          </details>
+          <p id="personal-hint" hidden>個人版只保留本班連線。「移除 Key」只中斷本班，原 ZIP 與資料夾仍含加密金鑰。</p>
+          <label id="temporary-label" class="check"><input id="temporary-key" type="checkbox" checked data-idle>新連線只在本班使用，登出或結束時清除。取消勾選才存入 Windows 認證管理員。</label>
           <div class="button-row"><button id="oauth" class="primary" type="button" data-idle>用瀏覽器登入 OpenRouter</button><button id="connection-check" type="button" data-idle>檢查連線 / 模型</button><button id="key-delete" class="quiet danger-text" type="button" data-idle>移除 Key</button></div>
-          <details class="section-details"><summary>貼上 API key</summary><form id="key-form" autocomplete="off" class="key-form"><label class="sr-only" for="api-key">OpenRouter API key</label><input id="api-key" type="password" autocomplete="new-password" placeholder="貼上一次即可" spellcheck="false" data-idle><button type="submit" data-idle>驗證並儲存</button></form></details>
+          <details class="section-details"><summary>貼上 API key</summary><form id="key-form" autocomplete="off" class="key-form"><label class="sr-only" for="api-key">OpenRouter API key</label><input id="api-key" type="password" autocomplete="new-password" placeholder="貼上一次即可" spellcheck="false" data-idle><button type="submit" data-idle>驗證並連接</button></form></details>
           <form id="privacy-form" class="settings-form">
             <label class="check"><input id="external-ai" type="checkbox" data-idle>啟用外部 AI</label>
             <label class="check"><input id="privacy-ack" type="checkbox" data-idle>已確認院內政策與資料使用權限，理解去識別內容仍會送往 OpenRouter／上游模型</label>
@@ -93,6 +144,14 @@
           <p class="footnote">重新整理網頁後，請由 WardLens 控制視窗重新開啟。需要桌面備援時，也可由控制視窗開啟舊介面。</p>
         </section>
         <section id="tab-browser" class="tab-panel" hidden>
+          <section class="brief-section">
+          <h2>本班驗收 · 免終端機</h2>
+          <p>先以 Demo 練習。院內請用授權測試名單，分別查兩種燈號，再用同一份名單測試下列項目。</p>
+          <ol><li>核對病房、床號與住院，勾選 1–3 床整理。</li><li>插入急查，核對時間與缺漏。再選同床測試重用。</li><li>加入待辦，暫離鎖定再解鎖。點開單床核對原文，視需要選 2 年。</li></ol>
+          <p>報告只含版本、旗標和數量，不含病人欄位或文字。重新搜尋會清空卡片、待辦與該批統計。</p>
+          <div class="button-row"><button id="field-run" type="button">查看本班檢測</button><button id="field-save" type="button">下載匿名檢測 JSON</button></div>
+          <pre id="field-result" class="diagnostic-report">尚未檢測</pre>
+          </section>
           <div class="section-heading"><div><h2>瀏覽器相容性測試</h2><p class="muted">測試 Edge、中文、18 列表格與動態更新，不登入醫院或讀取病歷。</p></div></div>
           <p>這項測試用於評估後續 Selenium 擷取。現在的瀏覽器介面與病歷擷取不需要 WebDriver。</p>
           <div class="button-row"><button id="browser-probe" class="primary" type="button" data-idle>執行本機測試</button><button id="browser-prepare" type="button" data-idle>從 Microsoft 準備驅動</button><button id="browser-save" type="button">儲存診斷紀錄</button></div>

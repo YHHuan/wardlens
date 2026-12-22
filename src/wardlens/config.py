@@ -194,6 +194,10 @@ class AppSettings:
     max_patients: int = 200
     lab_lookback_months: int = 12
     history_window_version: int = 2
+    shift_cache: bool = False
+    default_ward: str = ""
+    default_doctor: str = ""
+    default_role: str = "resident"
     output_budget_version: int = 1
 
     @classmethod
@@ -215,10 +219,16 @@ class AppSettings:
         if payload.get("history_window_version") != 2 and months in (3, 60):
             months = 12
         try:
-            values["lab_lookback_months"] = max(1, min(int(months), 12))
+            values["lab_lookback_months"] = max(1, min(int(months), 24))
         except (ValueError, TypeError):
             values["lab_lookback_months"] = 12
         values["history_window_version"] = 2
+        values["shift_cache"] = values.get("shift_cache") is True
+        for field_name in ("default_ward", "default_doctor"):
+            if not isinstance(values.get(field_name), str):
+                values[field_name] = ""
+        if values.get("default_role") not in ("resident", "attending"):
+            values["default_role"] = "resident"
         values["custom_profiles"] = _clean_profile_overrides(values.get("custom_profiles"))
         if not payload.get("output_budget_version"):
             # Old developer edits could freeze the then-shipped token default

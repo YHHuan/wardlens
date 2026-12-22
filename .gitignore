@@ -17,3 +17,5 @@ release/
 *.csv
 *.jsonl
 wardlens-settings.json
+*.wlkey
+WardLens-Private-*.zip

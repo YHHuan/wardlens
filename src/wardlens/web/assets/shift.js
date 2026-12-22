@@ -362,13 +362,19 @@
       for (const metric of data.metrics || []) {
         const group = node("div", null, "sh-measure");
         group.append(node("b", metric.label), node("strong", metric.value || metric.value === 0 ? metric.value : "未取得"));
-        if (metric.unit) group.append(node("small", metric.unit));
+        if (metric.unit && !String(metric.value).endsWith(metric.unit)) group.append(node("small", metric.unit));
+        const spark=board.bridge.miniTrend?.(metric);
+        if (spark) {
+          group.append(spark);
+          group.append(node("div",metric.history.map(p=>p.value).join(" → "),"sh-measure-history"));
+        }
+        if (metric.note) group.append(node("div",metric.note,"warning"));
         group.append(node("div", metric.time || "時間未明", "sh-measure-time"));
         rows.append(group);
       }
       if (rows.childElementCount) content.push(rows);
       else content.push(node("p", "尚未取得可顯示的量測數值。", "sh-alert"));
-      for (const [title, lines] of [["摘要", data.notes], ["報告", data.reports]]) {
+      for (const [title, lines] of [["摘要", data.notes], ["報告", data.reports], ["處置", data.procedures]]) {
         if (!lines || !lines.length) continue;
         const row = node("div", null, "sh-detail");
         const values = node("div");
@@ -519,7 +525,7 @@
           "登入並載入名單後，可一次整理三床。使用本機摘要不需要 AI 帳號。";
         const jump = button(isLoggedIn ? "前往病人清單" : "前往登入", () => {
           if (!isLoggedIn) document.getElementById("login-panel").open = true;
-          const target = document.getElementById(isLoggedIn ? "doctor-id" : "login-button");
+          const target = document.getElementById(isLoggedIn ? "search-by" : "login-button");
           target.scrollIntoView({block: "nearest"}); target.focus();
         }, "primary");
         app.welcome.append(node("p", prompt), jump);

@@ -5,7 +5,7 @@ from datetime import datetime
 from hashlib import sha256
 
 from wardlens.models import PatientSummary
-from wardlens.security.deidentify import DataLeakRisk, DeidentificationResult, Deidentifier
+from wardlens.security.deidentify import DataLeakRisk, DeidentificationResult, Deidentifier, Finding
 
 
 class PreviewBlocked(DataLeakRisk):
@@ -33,14 +33,34 @@ class ApprovedPreview:
     text: str
     sha256: str
     replacement_count: int
+    reviewed: tuple[Finding, ...] = ()
+
+
+def can_review(risks: tuple[Finding, ...]) -> bool:
+    # Only unlabelled heuristic hits can be classified as clinical values.
+    return (
+        bool(risks)
+        and len(risks) <= 80
+        and all(
+            r.kind in {"possible_long_identifier", "possible_alphanumeric_identifier"}
+            and r.start is not None
+            and r.end is not None
+            for r in risks
+        )
+    )
 
 
 class OutboundGuard:
     def __init__(self, deidentifier: Deidentifier | None = None) -> None:
         self.deidentifier = deidentifier or Deidentifier()
 
-    def prepare(self, raw_text: str, patient: PatientSummary | None = None,
-                *, anchor_time: datetime | None = None) -> ApprovedPreview:
+    def prepare(
+        self,
+        raw_text: str,
+        patient: PatientSummary | None = None,
+        *,
+        anchor_time: datetime | None = None,
+    ) -> ApprovedPreview:
         result = self.deidentifier.deidentify(raw_text, patient=patient, anchor_time=anchor_time)
         if result.residual_risks:
             raise PreviewBlocked(result)
@@ -53,7 +73,12 @@ class OutboundGuard:
     def verify(
         self, preview: ApprovedPreview, actual_text: str, patient: PatientSummary | None = None
     ) -> str:
-        self.deidentifier.assert_safe(actual_text, patient=patient)
+        if preview.reviewed:
+            risks = tuple(self.deidentifier.scan(actual_text, patient=patient))
+            if not can_review(risks) or risks != preview.reviewed:
+                raise DataLeakRisk("待核對內容已變更，請重新預覽。")
+        else:
+            self.deidentifier.assert_safe(actual_text, patient=patient)
         actual_hash = payload_hash(actual_text)
         if actual_hash != preview.sha256:
             raise PreviewMismatch(

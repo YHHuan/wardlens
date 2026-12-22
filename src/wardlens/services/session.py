@@ -27,9 +27,10 @@ from wardlens.llm.prompts import PromptBuilder, PromptEnvelope
 from wardlens.models import EMR_TIMEZONE, PatientBundle, PatientSummary
 from wardlens.security import personal
 from wardlens.security.deidentify import DataLeakRisk, clean_clinical_headers
-from wardlens.security.outbound import PreviewBlocked
+from wardlens.security.outbound import ApprovedPreview, PreviewBlocked, can_review
 from wardlens.security.secrets import CredentialSecretStore, SecretStoreError
 from wardlens.services.ai import AIWorkflowService, PreparedRequest
+from wardlens.services.clinical_brief import clinical_brief, filtered_bundle
 from wardlens.services.shift import ShiftQueue
 
 
@@ -98,7 +99,11 @@ class ClinicalSession:
         self._locked = False
         self._attempts = 0
         self._activity = time.monotonic()
+        self._zdr_catalog = set()
         self._probe = {}
+        self._annotations = {}
+        self._saved_annotations = {}
+        self._field_events = {}
         self._key = ""
         self._temporary_key = False
         self.epoch = 0
@@ -114,6 +119,7 @@ class ClinicalSession:
         self.busy = False
         self.status = "尚未登入"
         self.list_status = "尚未載入病人清單"
+        self._private_zip = None
         self._personal = personal.read_sealed()
         try:
             if self._personal is None:
@@ -131,7 +137,8 @@ class ClinicalSession:
         return self.bundles.get(patient.local_key) if patient else None
 
     def _patient_view(self, key: str, patient: PatientSummary) -> dict:
-        return {"id": key, "name": patient.name, "location": patient.location,
+        entry=self._annotations.get(key,{})
+        return {"id": key, "name": patient.name,"pinned":entry.get("pinned",False),"has_note":bool(entry.get("note")), "location": patient.location,
                 "ward":patient.ward,"bed":patient.bed,"case_no":patient.case_no,
                 "histno": patient.histno, "age": patient.age, "sex": patient.sex,
                 "loaded": patient.local_key in self.bundles}
@@ -156,12 +163,15 @@ class ClinicalSession:
                 "version": __version__, "epoch": self.epoch, "logged_in": self.adapter.logged_in,
                 "demo": self.settings.demo_mode, "status": self.status, "busy": self.busy,
                 "patients": [self._patient_view(k, p) for k, p in self.patients.items()],
+                "note": self._annotations.get(self.selected_id,{}).get("note",""),
                 "list_status": self.list_status, "selected_id": self.selected_id,
                 "selected": self._patient_view(self.selected_id, self.current_patient) if self.current_patient else None,
                 "overview": self.overview, "drafts": self.drafts, "answers": self.answers,
                 "job": self.job, "profiles": [asdict(self.settings.profile(k)) for k in DEFAULT_PROFILES],
+                "builtins":sorted({p.model for p in DEFAULT_PROFILES.values()}),
                 "settings": {k: getattr(self.settings, k) for k in (
                     "external_ai_enabled", "privacy_acknowledged", "require_zdr", "developer_mode", "lab_lookback_months", "shift_cache", "default_role", "default_doctor", "default_ward")},
+                "private_ready": self._private_zip is not None,
                 "personal_package": self._personal is not None,
                 "has_api_key": bool(self._key), "temporary_key":self._temporary_key, "snapshot_age_minutes": self._age(),
             })
@@ -182,6 +192,8 @@ class ClinicalSession:
         self.overview = None
         self._trend_rows.clear()
         if patients:
+            self._private_zip = None
+            self._annotations.clear()
             self.shift.reset()
             self.patients.clear()
             self.bundles.clear()
@@ -196,6 +208,10 @@ class ClinicalSession:
         from wardlens.services.rounding import build_rounding_view
 
         view = build_rounding_view(bundle, include_content=False)
+        brief=clinical_brief(bundle)
+        view["clinical"]=brief
+        view["medications"]=brief["medications"]
+        view["warnings"].extend(brief["warnings"])
         for group in ("vitals", "trends"):
             compact = []
             for row in view[group]:
@@ -224,10 +240,10 @@ class ClinicalSession:
 
     def _fill(self, bundle: PatientBundle) -> None:
         self.overview = self._view(bundle)
-        context = self.ai.builder.editor_context(bundle)
         header_removals = sum(len(clean_clinical_headers(text)[1]) for record in bundle.records
                               for text in (record.title, record.content))
         for name, draft in self.drafts.items():
+            context = self.ai.builder.editor_context(filtered_bundle(bundle,collapse_saline=name=="rounding"))
             question = draft["question"]
             if draft.get("date_anchor"):
                 previous = datetime.fromisoformat(draft["date_anchor"]).date()
@@ -296,6 +312,9 @@ class ClinicalSession:
                     if not self._closed and self.epoch == epoch:
                         message = ("資料載入已停止；未完成的來源不能視為沒有資料。" if kind == "load"
                                    else "生成已停止；以上內容不完整。") if cancellation.is_set() else self._safe_error(exc)
+                        if kind in {"load","search","personal_build"}:
+                            code=kind+"_failure"
+                            self._field_events[code]=self._field_events.get(code,0)+1
                         self.job.update(status="cancelled" if cancellation.is_set() else "failed", error=message)
                         self.status = message
                         if workspace:
@@ -376,6 +395,8 @@ class ClinicalSession:
         self.adapter.logout()
         self._clear(patients=True)
         self._probe.clear()
+        self._field_events.clear()
+        self._saved_annotations.clear()
         self._pin = pin
         self._attempts = 0
         self.shift.operator = username.strip() if not demo else ""
@@ -395,6 +416,8 @@ class ClinicalSession:
         self.shift.operator = self._pin = ""
         self.shift.cache = None
         self._probe.clear()
+        self._field_events.clear()
+        self._saved_annotations.clear()
         if self._temporary_key:
             self._key=""
             self._temporary_key=False
@@ -408,19 +431,45 @@ class ClinicalSession:
         histnos = [s for s in re.split(r"[\s,，;；]+", _text(body, "histnos", 3000)) if s]
         if not self.settings.demo_mode and not (doctor.strip() or ward.strip() or histnos):
             raise UserError("請輸入醫師燈號、病房或指定病歷號。")
+        for key,entry in self._annotations.items():
+            person=self.patients[key]
+            if person.case_no and person.histno and person.ward and person.bed:
+                self._saved_annotations[self._annotation_key(person)] = entry
         self._clear(patients=True)
 
         def apply(result):
+            mode = "chart" if histnos else "doctor" if doctor else "ward" if ward else "demo"
+            self._probe[mode] = {"count":len(result.patients),"complete":bool(result.complete)}
             role = body.get("role")
             if role in ("resident","attending") and doctor and not histnos:
                 self._probe[role] = {"count":len(result.patients),"complete":bool(result.complete)}
             self.patients = {f"patient-{i}": p for i, p in enumerate(result.patients, 1)}
+            for k,person in self.patients.items():
+                ident=self._annotation_key(person)
+                if ident in self._saved_annotations:
+                    self._annotations[k]=self._saved_annotations[ident]
             self.list_status = f"{len(result.patients)} 人｜" + ("清單完整" if result.complete else "清單不完整")
             if result.warnings:
                 self.list_status += "｜" + "；".join(result.warnings)
             return {}
 
         return self._job("search", lambda: self.adapter.search_patients(doctor_id=doctor, ward=ward, histnos=histnos or None), apply)
+
+    @staticmethod
+    def _annotation_key(person):
+        return person.histno,person.case_no,person.ward,person.bed
+
+    def _action_annotate(self,body):
+        self._require_epoch(body)
+        key = _text(body,"patient_id",100)
+        if not key or key != self.selected_id or key not in self.patients:
+            raise UserError("請重新選取病人。",409)
+        entry = self._annotations.setdefault(key,{})
+        if "pinned" in body:
+            entry["pinned"]=_boolean(body,"pinned")
+        if "note" in body:
+            entry["note"]=_text(body,"note",12000).strip()
+        return {}
 
     def _action_select(self, body: dict) -> dict:
         self._require_epoch(body)
@@ -539,11 +588,22 @@ class ClinicalSession:
                                                 patient=self.current_patient, source_fetched_at=stamp)
         except PreviewBlocked as exc:
             parsed = PromptEnvelope.parse(exc.result.text)
-            self.blocked[name] = {"epoch": self.epoch, "revision": draft["revision"]}
+            result = exc.result
+            review_id = secrets.token_urlsafe(24)
+            self.blocked[name] = {"epoch": self.epoch, "revision": draft["revision"], "result":result, "id":review_id}
+            reviewable = can_review(result.residual_risks)
+            candidates = [{"before":result.text[max(0,r.start-22):r.start],
+                           "value":result.text[r.start:r.end],"after":result.text[r.end:r.end+22]}
+                          for r in result.residual_risks] if reviewable else []
             return {"blocked": True, "system": parsed.system, "user": parsed.user,
+                    "review_id":review_id,"candidates":candidates,
                     "risks": sorted({r.kind for r in exc.result.residual_risks}), "error": str(exc),
                     "deidentification": {"checked": True, "replacement_count": len(exc.result.replacements),
                                          "residual_count": len(exc.result.residual_risks)}}
+        return self._store_preview(name, prepared)
+
+    def _store_preview(self, name, prepared):
+        draft = self.drafts[name]
         profile = self.settings.profile(draft["profile"])
         preview_id = secrets.token_urlsafe(24)
         self.previews[name] = {"id": preview_id, "prepared": prepared, "epoch": self.epoch,
@@ -553,7 +613,7 @@ class ClinicalSession:
                 "clinical": self.ai.builder.clinical_preview(parsed), "system": parsed.system,
                 "user": parsed.user, "model": profile.model, "snapshot_age_minutes": self._age(prepared),
                 "slow": name == "emergency" and profile.key in DEEP_PROFILES,
-                "require_zdr": self.settings.require_zdr,
+                "require_zdr": self.settings.require_zdr, "reviewed":len(prepared.preview.reviewed),
                 "deidentification": {"checked": True, "replacement_count": prepared.preview.replacement_count,
                                      "residual_count": 0}}
 
@@ -570,9 +630,33 @@ class ClinicalSession:
     def _action_repair(self, body: dict) -> dict:
         name = self._workspace(body)
         expected = self.blocked.get(name)
-        if not expected or expected != {"epoch": self.epoch, "revision": self.drafts[name]["revision"]}:
+        if not expected or expected["epoch"] != self.epoch or expected["revision"] != self.drafts[name]["revision"]:
             raise UserError("修正草稿已失效，請重新建立預覽。", 409)
         return self._prepare(name, PromptEnvelope(_text(body, "system", 100000), _text(body, "user", 700000)))
+
+    def _action_review_values(self, body: dict) -> dict:
+        name = self._workspace(body)
+        saved = self.blocked.get(name)
+        if (not saved or saved["epoch"] != self.epoch or saved["revision"] != self.drafts[name]["revision"]
+            or saved["id"] != _text(body, "review_id", 100)):
+            raise UserError("這份檢查已失效，請重新預覽。",409)
+        result = saved["result"]
+        envelope = PromptEnvelope.parse(result.text)
+        if (_text(body,"system",100000) != envelope.system or _text(body,"user",700000) != envelope.user):
+            raise UserError("已編輯內容，請按重新檢查。",409)
+        risks = result.residual_risks
+        if body.get("mask") is True:
+            masked = self.ai.guard.deidentifier.mask_findings(result.text, risks)
+            return self._prepare(name,PromptEnvelope.parse(masked))
+        checks = body.get("checks")
+        if (not can_review(risks) or not isinstance(checks,list) or len(checks)!=len(risks)
+            or any(value is not True for value in checks)):
+            raise UserError("請逐一核對數值。識別欄位必須先遮罩。",403)
+        preview = ApprovedPreview(result.text,result.output_sha256,len(result.replacements),risks)
+        self.ai.guard.verify(preview,envelope.canonical(),self.current_patient)
+        self._invalidate(name)
+        return self._store_preview(name,PreparedRequest(preview,self.drafts[name]["workflow"],
+            self.current_bundle.fetched_at if self.current_bundle else None))
 
     def _checked_preview(self, body: dict) -> tuple[str, dict]:
         name = self._workspace(body)
@@ -652,21 +736,42 @@ class ClinicalSession:
 
     def _action_personal_build(self, body: dict) -> dict:
         sealed = _text(body, "sealed", 768)
-        if body.get("confirm") is not True or self.adapter.logged_in or self.patients:
-            raise UserError("請先登出院內或 Demo，再製作個人版。")
+        if body.get("confirm") is not True:
+            raise UserError("請確認製作個人版。")
         try:
             personal.validate(sealed)
         except ValueError:
             raise UserError("需要有效的加密金鑰。") from None
+        if self.shift.working:
+            raise UserError("請等選床讀取完成，再建立個人版。")
+        self._private_zip = None
 
         def build():
             try:
-                filename = personal.make_personal(sealed)
+                data = personal.private_zip(sealed)
+            except FileNotFoundError:
+                raise UserError("ZIP-01 缺少官方清單或程式檔。請將新版 Portable ZIP 全部解壓至新資料夾。") from None
+            except (ValueError, TypeError):
+                raise UserError("ZIP-02 原始檔案或清單已變更，請重新解壓官方 Portable ZIP。") from None
             except Exception:
-                raise UserError("無法建立個人版。請使用新解壓的官方 ZIP，並確認資料夾可寫入。") from None
-            return {"text": f"個人版已建立在 WardLens.exe 旁，檔名為 {filename}。請只存放在私人位置。"}
+                raise UserError("ZIP-03 無法讀取封裝檔，請確認完整解壓及資料夾讀取權限。") from None
+            try:
+                filename = personal.save_private(data)
+                result = f"已建立 {filename}，位置在 WardLens.exe 旁。也可以按下方按鈕另存到下載資料夾。"
+            except OSError:
+                result = "已完成打包。程式資料夾無法寫入，請按下方按鈕下載。"
+            return data, result
 
-        return self._job("personal_build", build)
+        def apply(result):
+            self._private_zip, message = result
+            return {"text":message}
+
+        return self._job("personal_build", build, apply)
+
+    def _action_personal_download(self, body: dict) -> dict:
+        if not self._private_zip or body.get("confirm") is not True:
+            raise UserError("請重新製作個人版 ZIP。")
+        return {"archive": self._private_zip}
 
     def _save_key(self, key: str, temporary: bool=False) -> dict:
         temporary = temporary or self._personal is not None
@@ -732,10 +837,33 @@ class ClinicalSession:
         return {}
 
     def _action_models(self, body: dict) -> dict:
-        self._developer()
         zdr = _boolean(body, "zdr")
-        return self._job("models", lambda: {"models": [{"id": name, "name": name}
-            for name in self.ai.client.available_models(zdr_only=zdr)]})
+        if not zdr:
+            self._developer()
+
+        def apply(names):
+            if zdr:
+                self._zdr_catalog = set(names)
+            return {"zdr":zdr,"models":[{"id":name,"name":name} for name in names]}
+
+        return self._job("models", lambda:self.ai.client.available_models(zdr_only=zdr),apply)
+
+    def _action_pick_model(self,body):
+        key=_text(body,"profile",50)
+        model=_text(body,"model",180)
+        if key not in DEFAULT_PROFILES or model not in self._zdr_catalog | {p.model for p in DEFAULT_PROFILES.values()}:
+            raise UserError("請先更新 ZDR 目錄並從選單挑選。")
+        candidate=copy.deepcopy(self.settings)
+        profile=candidate.profile(key)
+        try:
+            candidate.set_profile_override(key,model=model,reasoning_effort=profile.reasoning_effort,max_tokens=profile.max_tokens)
+        except DeveloperConfigError as exc:
+            raise UserError(str(exc)) from exc
+        candidate.save(self.settings_path)
+        self.settings.custom_profiles=candidate.custom_profiles
+        self.settings.custom_models=candidate.custom_models
+        self._invalidate()
+        return {}
 
     def _action_browser_probe(self, body: dict) -> dict:
         from wardlens.browser_probe import run_browser_probe
@@ -784,6 +912,8 @@ class ClinicalSession:
             self.shift.operator = self._pin = ""
             self.shift.cache = None
             self._probe.clear()
+            self._field_events.clear()
+            self._saved_annotations.clear()
             self._cancel.set()
             self._ai_cancel.set()
             self._key = ""
@@ -906,7 +1036,11 @@ class ClinicalSession:
             "report": {
                 "version": __version__,
                 "demo": self.settings.demo_mode,
-                "role_search": dict(self._probe),
+                "searches": dict(self._probe),
+                "events":dict(self._field_events),
+                "adapter":{k:v for k,v in dict(getattr(self.adapter,"field_counts",{})).items()
+                    if re.fullmatch(r"(?:(?:doctor|ward|chart)_(?:queries|no_table|unparsed_rows|rows|no_rows)|context_(?:no_table|unparsed_rows|mismatch|confirmed)|report_(?:no_link|bad_link|unknown_date|out_of_window|candidates|failed|loaded)|weight_read|treatment_(?:read|no_detail))",k)
+                    and type(v) is int and 0<=v<=10000000},
                 "roster_size": len(patients),
                 "ward_and_bed": sum(bool(p.ward and p.bed) for p in patients),
                 "has_encounter": sum(bool(p.case_no) for p in patients),
@@ -936,6 +1070,10 @@ class ClinicalSession:
                         "report",
                         "lab_cbc",
                         "lab_chemistry",
+                        "lab_dchm",
+                        "lab_durin",
+                        "treatment",
+                        "weight",
                     )
                 },
             }

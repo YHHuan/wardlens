@@ -2,15 +2,19 @@
 
 WardLens 是給台灣 PGY／住院醫師使用的 Windows 工具，分為「本班工作台」、「查房前整理」與「急症處置」。它以唯讀方式整理 VGH EMR 病人清單與選取病人的 admission note、progress note、用藥、生命徵象、檢驗趨勢及報告索引，再由使用者決定是否把「先去識別、再人工預覽」的內容送往 OpenRouter。
 
-> 狀態：`v0.9.0` 是本機網頁介面的 portable pilot，加入選床佇列、急查、待辦與鎖定，保留桌面備援。使用者已回報上一版資料載入、AI 與獨立瀏覽器測試可用；新版介面與臨床資料涵蓋仍需院內實機驗收。病歷擷取沿用既有 Requests 流程，主介面不需要 Selenium 或 WebDriver。它不是已核准的醫療器材，不會自動寫回 EMR。
+> 狀態：`v0.10.0` 是本機網頁介面的 portable pilot，更新醫師與單床查詢、趨勢圖和本班筆記，保留桌面備援。使用者已回報上一版資料載入、AI 與獨立瀏覽器測試可用；新版介面與臨床資料涵蓋仍需院內實機驗收。病歷擷取沿用既有 Requests 流程，主介面不需要 Selenium 或 WebDriver。它不是已核准的醫療器材，不會自動寫回 EMR。
 
-**個人版只需下載一包。** 在可信任的個人電腦登出後，點「設定 → 製作個人版 ZIP」。貼一次 Key 和獨立通關片語，取出 WardLens.exe 旁新建的私人 ZIP。院內完整解壓，點「解鎖 AI」，不用再輸入長 Key。加密包只供本人使用，請勿上傳 GitHub 或交給他人。[詳細步驟與限制](docs/SHIFT_PILOT.md)
+**個人版只需下載一包。** 在可信任的個人電腦上，點「設定 → 製作個人版 ZIP」。貼一次 Key 和獨立通關片語，取出 WardLens.exe 旁的私人 ZIP 或按「下載個人版 ZIP」。院內完整解壓，點「解鎖 AI」，不用再輸入長 Key。加密包只供本人使用，請勿上傳 GitHub 或交給他人。[詳細步驟與限制](docs/SHIFT_PILOT.md)
 
 ## 目前功能
 
+- 網頁版可釘選、儲存本班筆記或將 AI 草稿加入筆記，登出清除。選床與單床頁顯示帶時間的小型趨勢圖。同時有衝突數值時並列，請回原系統確認。
+- 查房增加體重、報告階段、管路／處置線索和用藥摘要。僅在明確標示時排除取消醫囑，查房可折疊可辨識的例行沖管。原文可核對。按「整理用藥與抗生素起始日」準備問題，核對後再送出。
+- 「設定 → 選擇常用模型」可按路由與廠牌套用內建選項或載入 [OpenRouter ZDR 目錄](https://openrouter.ai/docs/guides/features/zdr)。選單無法保證帳戶有額度或該路由支援所選推理參數。
+
 - 顯示超過 15 人的清單，追蹤分頁、去重、頁面宣告總數與實際取得數。
 - 只在使用者選取病人後抓詳細內容，不預抓整批病歷。
-- [本班工作台和院內驗收操作表](docs/SHIFT_PILOT.md)涵蓋病房＋床號、燈號、三床整理、急查、定時待辦與免終端機回報。可單獨使用本機整理功能。兩種醫師燈號共用現有醫師查詢欄，請核對院內清單。
+- [本班工作台和院內驗收操作表](docs/SHIFT_PILOT.md)涵蓋病房＋床號、燈號、三床整理、急查、定時待辦與免終端機回報。可單獨使用本機整理功能。醫師燈號、病房和病歷號三擇一查詢，請核對院內清單。
 - 本機整理最新 admission note 頂端 TODO、近期報告與用藥；未辨識 TODO 時只顯示原文摘錄，不當成醫囑。
 - 程式直接從來源表格整理趨勢，CBC 優先 WBC／Hb／PLT，differential 可展開。每列顯示最近一次時間與跨度，展開可看完整觀測點的座標圖與資料表；未知時間另列，不同單位、檢體與方法分組，含少見及定性檢驗。
 - 產生查房重點、英文 Admission Note、自由提問與成人住院急症處置草稿。
@@ -34,7 +38,7 @@ WardLens 是給台灣 PGY／住院醫師使用的 Windows 工具，分為「本�
 
 ## 快速使用
 
-1. [直接下載 v0.9.0 Portable ZIP（含 WardLens.exe）](https://github.com/YHHuan/wardlens/releases/download/v0.9.0/WardLens-Portable.zip)，或從 [GitHub Releases](https://github.com/YHHuan/wardlens/releases) 選 `WardLens-Portable.zip`。不是「Code → Download ZIP」或 `WardLens-Source.zip`。
+1. [直接下載 v0.10.0 Portable ZIP（含 WardLens.exe）](https://github.com/YHHuan/wardlens/releases/download/v0.10.0/WardLens-Portable.zip)，或從 [GitHub Releases](https://github.com/YHHuan/wardlens/releases) 選 `WardLens-Portable.zip`。不是「Code → Download ZIP」或 `WardLens-Source.zip`。
 2. 將 ZIP **完整解壓縮**到本機資料夾；`WardLens.exe`、`runtime`、`app`、`packages` 必須放在一起，不可只複製單一 EXE／BAT。
 3. 雙擊 **`WardLens.exe`**，會出現小控制視窗並優先以 Edge InPrivate 開啟本機工作台；Edge 不可用時嘗試預設瀏覽器。第一次使用「合成資料 Demo」登入，確認能載入 18 人清單。若需查看啟動訊息，可用同包的 `Start-WardLens.bat`。
 4. 真實環境取消 Demo，輸入入口網帳密和自訂本班 PIN（6 至 12 位數字）。帳密只留在本次記憶體，不會儲存。
@@ -42,11 +46,11 @@ WardLens 是給台灣 PGY／住院醫師使用的 Windows 工具，分為「本�
 6. 若院方允許外部 AI，到「設定」啟用外部 AI、確認政策，再按「用瀏覽器登入 OpenRouter」；新連線預設只用於本班。
 7. 可先按「檢查連線 / 模型」確認 key 與公開目錄（不傳病歷、不生成）；再用合成 Demo 測試實際生成。帳戶須有足夠 credits／key 額度。
 8. 「查房前整理」先顯示本機總覽與趨勢。「查房前整理」及「急症處置」各有獨立的病人資料框、問題／病況框與回答。背景 prompt 不必操作；需要修改時進開發者模式。
-9. 按「預覽並送出」，閱讀去識別資料及本次模型。疑似識別碼須先修正並「重新檢查」；背景 prompt／完整 input 可展開核對。勾選本次確認後才按「確認送出」。
+9. 按「預覽並送出」，閱讀去識別資料及本次模型。識別碼須先遮罩並「重新檢查」；若為誤判的臨床值，可逐項勾選核對；背景 prompt／完整 input 可展開核對。勾選本次確認後才按「確認送出」。
 
 重新整理網頁會失去本次連線憑證，請從控制視窗按「開啟工作台」。需要舊介面時，按「切換桌面備援」、執行 `Start-WardLens-Desktop.bat`，或以 `WardLens.exe --desktop` 啟動。關閉控制視窗或按「結束」會停止本機服務；只關網頁不等於結束程式。操作說明見 [本機工作台](docs/LOCAL_UI.md)。
 
-從舊版升級請關閉舊視窗，將新 ZIP 解壓縮到另一個資料夾，再確認版本為 `0.9.0`。API key、自訂模型與 prompt 沿用原本的本機設定；病歷草稿只在記憶體，不會搬到新版、桌面備援或自動存檔。
+從舊版升級請關閉舊視窗，將新 ZIP 解壓縮到另一個資料夾，再確認版本為 `0.10.0`。API key、自訂模型與 prompt 沿用原本的本機設定；病歷草稿只在記憶體，不會搬到新版、桌面備援或自動存檔。
 
 目標電腦不需要安裝 Python、pip 或套件，也不需要系統管理員權限。若沒有出現視窗，雙擊 `Diagnose-WardLens.bat`；它會保留命令視窗並產生不含病歷、帳密、API key 與絕對使用者路徑的 `WardLens-Diagnostics.txt`。
 
@@ -92,7 +96,7 @@ OpenAI 官方建議以較低 reasoning effort 壓低延遲，只有在評測顯�
 ## 隱私與安全邊界
 
 - 雲端 AI 預設關閉；ZDR 預設開啟且 fail closed。
-- 去識別是 deterministic 過濾加人工預覽，不代表法律上的匿名化。姓名、病歷號、床位、電話、email、精確日期等會被移除／相對化，疑似殘留長識別碼會直接封鎖。
+- 去識別是 deterministic 過濾加人工預覽，不代表法律上的匿名化。姓名、病歷號、床位、電話、email、精確日期等會被移除／相對化，未標示的疑似長碼會暫停並要求逐項人工核對或遮罩。
 - 實際送出的 canonical prompt 必須與使用者看到的 SHA-256 完全一致。
 - API key 不寫死、不放 GitHub；使用 Windows Credential Manager。EMR 帳密不保存。
 - 不把病歷、prompt 或 response 寫入 log；audit 只有時間、事件、模型與 payload hash。

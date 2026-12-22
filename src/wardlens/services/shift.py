@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from wardlens.emr.base import IncompleteFetchError, InterfaceChangedError, LoginError
 from wardlens.models import EMR_TIMEZONE, PatientBundle, PatientSummary
 from wardlens.security.deidentify import clean_clinical_headers
+from wardlens.services.clinical_brief import clinical_brief
 from wardlens.services.rounding import build_rounding_view
 
 _CULTURE = re.compile(r"culture|培養|no growth", re.I)
@@ -47,7 +48,8 @@ def _culture(bundle):
 
 def summary(bundle, urgent=False):
     view = build_rounding_view(bundle, include_content=False)
-    metrics, warnings = [], list(view["warnings"])
+    brief = clinical_brief(bundle,collapse_saline=not urgent)
+    metrics, warnings = [], list(view["warnings"])+brief["warnings"]
     warnings = [
         w
         for w in warnings
@@ -133,7 +135,7 @@ def summary(bundle, urgent=False):
         warnings.insert(0, "未取得可辨識的檢驗趨勢。")
     notes = [s[:200] for s in view["todos"][:3]] if view["todo_kind"] == "todo" else []
     if urgent:
-        notes = ["用藥摘錄 · " + s[:150] for s in view["medications"][:4]] or [
+        notes = ["用藥摘錄 · " + s[:150] for s in brief["medications"][:4]] or [
             "未取得可顯示的用藥。"
         ]
         notes.append("過敏及完整用藥須核對原始紀錄。")
@@ -161,7 +163,8 @@ def summary(bundle, urgent=False):
         "notes": notes,
         "warnings": [s[:180] for s in warnings[:8]],
         "metrics": metrics[:18],
-        "reports": [] if urgent else _culture(bundle),
+        "reports": [] if urgent else (brief["reports"][:4] or _culture(bundle)),
+        "procedures":brief["procedures"][:3],
         "cached": False,
         "_extraction_counts": {
             "missing_panel_cells": sum(row["missing_count"] for row in rows),

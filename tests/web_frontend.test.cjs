@@ -361,10 +361,12 @@ test("expanded charts show the complete window with value and report-time labels
   const browser = await browserHarness((url, _body, server) => {
     if (url === "/api/state" && !server.overview) server.overview = {trends: [{label: "CRP", group: "chemistry", unit: "mg/L", chartable: true, time_basis: "report", all_values: points, values: points.slice(-5), latest_known: points[7]}], report_details: [], sources: []};
   });
-  assert.ok(!browser.nodes.some(node => node.tagName === "svg"));
+  const spark = browser.nodes.find(node => node.tagName === "svg" && node.attributes.class === "mini-trend");
+  assert.equal(descendants(spark).filter(node => node.tagName === "circle").length, 5);
+  assert.ok(!browser.nodes.some(node => node.tagName === "svg" && node.attributes.class === "trend-chart"));
   const expand = browser.nodes.find(node => node.className === "trend-toggle quiet");
   await expand.dispatch("click");
-  const svg = browser.nodes.find(node => node.tagName === "svg");
+  const svg = browser.nodes.find(node => node.tagName === "svg" && node.attributes.class === "trend-chart");
   assert.ok(svg);
   assert.equal(descendants(svg).filter(node => node.tagName === "circle").length, 8);
   for (const label of ["mg/L", "10/01 08:00", "10/08 08:00", "報告時間（實際時間間隔）"]) assert.ok(svg.textContent.includes(label));
@@ -386,7 +388,7 @@ test("deferred trends fetch the full window only on expansion and reuse its in-m
   assert.equal(expand.textContent, "8 筆 · 展開");
   await expand.dispatch("click");
   assert.deepEqual(browser.requests.find(request => request.url === "/api/trend_detail").body, {epoch: 4, trend_id: "trend-4"});
-  const svg = browser.nodes.find(node => node.tagName === "svg");
+  const svg = browser.nodes.find(node => node.tagName === "svg" && node.attributes.class === "trend-chart");
   assert.equal(descendants(svg).filter(node => node.tagName === "circle").length, 8);
   const body = descendants(browser.nodes.find(node => node.className === "trend-expanded")).find(node => node.tagName === "tbody");
   assert.equal(body.children.length, 8);

@@ -623,8 +623,9 @@ class WardLensApp:
         self.emergency_workspace.clear()
         self.current_patient = patient
         self.current_bundle = self.bundles.get(patient.local_key)
+        display = self.current_bundle.patient if self.current_bundle else patient
         self.selected_var.set(
-            f"{patient.location or '床位未辨識'}｜{patient.name or patient.safe_label}｜{patient.age} {patient.sex}".strip()
+            f"{display.display_location or '床位未辨識'}｜{patient.name or patient.safe_label}｜{patient.age} {patient.sex}".strip()
         )
         if self.current_bundle is not None:
             self._replace_text(self.overview_text, render_bundle_overview(self.current_bundle))
@@ -678,6 +679,9 @@ class WardLensApp:
                 self.status_var.set("已載入先前選取病人；請重新選取以查看。")
                 return
             self.current_bundle = bundle
+            self.selected_var.set(
+                f"{bundle.patient.display_location or '床位未辨識'}｜{patient.name or patient.safe_label}｜{patient.age} {patient.sex}".strip()
+            )
             self._fill_workspaces(bundle)
             self._replace_text(self.overview_text, render_bundle_overview(bundle))
             self.status_var.set(
@@ -713,7 +717,10 @@ class WardLensApp:
                     patients, self.bundles, path, doctor_id=self.doctor_var.get()
                 )
             else:
-                export_patient_list_csv(patients, path)
+                export_patient_list_csv([
+                    self.bundles[p.local_key].patient if p.local_key in self.bundles else p
+                    for p in patients
+                ], path)
         except Exception as exc:
             self._show_error(exc)
             return

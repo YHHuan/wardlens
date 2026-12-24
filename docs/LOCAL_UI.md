@@ -1,6 +1,6 @@
 # 本機網頁工作台
 
-v0.11.3 預設從 `WardLens.exe` 開啟[本班工作台](SHIFT_PILOT.md)，也可切換到查房前整理與急症處置。網頁由同一台電腦的 WardLens 提供，隨包附上全部畫面資源；不用安裝 Node、pip 或 WebDriver。登入與資料擷取沿用既有 Requests 流程。
+v0.11.4 預設從 `WardLens.exe` 開啟[本班工作台](SHIFT_PILOT.md)，也可切換到查房前整理與急症處置。網頁由同一台電腦的 WardLens 提供，隨包附上全部畫面資源；不用安裝 Node、pip 或 WebDriver。登入與資料擷取沿用既有 Requests 流程。
 
 ## 開啟、重開、結束
 

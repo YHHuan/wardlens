@@ -24,6 +24,7 @@ from wardlens.emr.base import (
     RequestBudgetExceeded,
 )
 from wardlens.emr.field import SOURCES, ContextError, FieldTrace, IdentityMismatch, reason_for
+from wardlens.emr.locations import bed_key, chart_bed_format
 from wardlens.emr.parsers import (
     MissingRosterTable,
     PatientListParser,
@@ -1619,16 +1620,35 @@ class VGHReadOnlyAdapter:
             self._active_budget = None
             self._shift_read = False
 
-    @staticmethod
-    def _context_conflict(a: PatientSummary, b: PatientSummary) -> str:
-        """An absent value can be rechecked. Contradictory values cannot."""
-        if a.case_no and b.case_no and a.case_no != b.case_no:
-            return "case_changed"
-        if (a.ward and b.ward and a.ward != b.ward) or (a.bed and b.bed and a.bed != b.bed):
-            return "transfer"
-        if a.name and b.name and a.name != b.name:
-            return "name_changed"
-        return ""
+    def _check_context_fields(
+        self, selected: PatientSummary, other: PatientSummary, *, ward_page: bool = False
+    ) -> str:
+        """Return a possible display difference, never authorize it alone."""
+        if selected.case_no and other.case_no and selected.case_no != other.case_no:
+            raise ContextError("case_changed")
+        if selected.name and other.name and selected.name != other.name:
+            raise ContextError("name_changed")
+        ward_diff = bool(selected.ward and other.ward and selected.ward != other.ward)
+        bed_diff = bool(selected.bed and other.bed and selected.bed != other.bed)
+        if not (ward_diff or bed_diff):
+            return ""
+        kind = chart_bed_format(selected, other)
+        self.trace.add(
+            "context",
+            kind or "location_conflict",
+            ward_page=int(ward_page),
+            ward_diff=int(ward_diff),
+            bed_diff=int(bed_diff),
+            has_ward=int(bool(other.ward)),
+            has_bed=int(bool(other.bed)),
+            has_case=int(bool(other.case_no)),
+            selected_numeric=int(selected.bed.isdigit()),
+            returned_numeric=int(other.bed.isdigit()),
+            decorated=int(bool(re.search(r"[^A-Z0-9]", other.bed))),
+        )
+        if not kind:
+            raise ContextError("transfer")
+        return kind
 
     def _recheck_ward(
         self, selected: PatientSummary, chart: PatientSummary, budget: _RequestBudget
@@ -1663,7 +1683,9 @@ class VGHReadOnlyAdapter:
             raise ContextError("ward_incomplete") from exc
         rows = roster.patients
         matches = [p for p in rows if p.histno == selected.histno]
-        occupants = [p for p in rows if (p.ward, p.bed) == (selected.ward, selected.bed)]
+        occupants = [
+            p for p in rows if p.ward == selected.ward and bed_key(p.bed) == bed_key(selected.bed)
+        ]
         self.trace.add(
             "context",
             "ward_result",
@@ -1685,10 +1707,10 @@ class VGHReadOnlyAdapter:
         if len(matches) != 1 or len(occupants) > 1:
             raise ContextError("ward_ambiguous")
         current = matches[0]
-        for prior in (selected, chart):
-            conflict = self._context_conflict(prior, current)
-            if conflict:
-                raise ContextError(conflict)
+        self._check_context_fields(selected, current, ward_page=True)
+        # Recheck the chart against the live ward even if the original selection
+        # did not contain an encounter. Resolve compact labels only in the chart.
+        self._check_context_fields(current, chart, ward_page=True)
         if len(occupants) != 1 or any(p.ward != selected.ward for p in rows):
             raise ContextError("ward_scope")
         if not current.case_no:
@@ -1756,10 +1778,12 @@ class VGHReadOnlyAdapter:
             raise ContextError(reason)
         current = matches[0]
         try:
-            conflict = self._context_conflict(patient, current)
-            if conflict:
-                raise ContextError(conflict)
-            if (patient.ward and not current.ward) or (patient.bed and not current.bed):
+            formatting = self._check_context_fields(patient, current)
+            if (
+                formatting
+                or (patient.ward and not current.ward)
+                or (patient.bed and not current.bed)
+            ):
                 current = self._recheck_ward(patient, current, budget)
         except ContextError as exc:
             self.field_counts["context_mismatch"] += 1

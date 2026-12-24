@@ -113,6 +113,7 @@ class ClinicalSession:
         self.bundles: dict[str, PatientBundle] = {}
         self.selected_id = ""
         self.overview = None
+        self._location_unverified = False
         self.drafts = _empty_drafts()
         self.answers = {name: _empty_answer() for name in self.drafts}
         self.previews: dict[str, dict] = {}
@@ -168,6 +169,7 @@ class ClinicalSession:
                 "note": self._annotations.get(self.selected_id,{}).get("note",""),
                 "list_status": self.list_status, "selected_id": self.selected_id,
                 "selected": self._patient_view(self.selected_id, self.current_patient) if self.current_patient else None,
+                "location_unverified": self._location_unverified,
                 "overview": self.overview, "drafts": self.drafts, "answers": self.answers,
                 "job": self.job, "profiles": [asdict(self.settings.profile(k)) for k in DEFAULT_PROFILES],
                 "builtins":sorted({p.model for p in DEFAULT_PROFILES.values()}),
@@ -188,6 +190,7 @@ class ClinicalSession:
 
     def _clear(self, *, patients: bool = False) -> None:
         self.epoch += 1
+        self._location_unverified = False
         self.drafts = _empty_drafts()
         self.answers = {name: _empty_answer() for name in self.drafts}
         self._invalidate()
@@ -242,6 +245,7 @@ class ClinicalSession:
 
     def _fill(self, bundle: PatientBundle) -> None:
         self.overview = self._view(bundle)
+        self._location_unverified = False
         header_removals = sum(len(clean_clinical_headers(text)[1]) for record in bundle.records
                               for text in (record.title, record.content))
         for name, draft in self.drafts.items():
@@ -279,6 +283,23 @@ class ClinicalSession:
         if isinstance(exc, (UserError, EMRError, OpenRouterError, SecretStoreError, DeveloperConfigError, DataLeakRisk)):
             return str(exc)
         return "操作未完成（WL-WEB-OP）；請重試或使用桌面備援。"
+
+    def _mark_location_unverified(self) -> None:
+        # Preserve the clinician's edits, but retire the previous snapshot
+        # and any approval to use it until a new verification succeeds.
+        self._location_unverified = True
+        self._invalidate()
+        self.overview = None
+        self._trend_rows.clear()
+        self.answers = {name: _empty_answer() for name in self.drafts}
+        if self.current_patient:
+            self.bundles.pop(self.current_patient.local_key, None)
+        for task in self.shift.jobs.values():
+            if task.patient_id == self.selected_id and task.status in {"complete", "partial"}:
+                task.bundle = None
+                task.status = "blocked"
+                task.summary = {"reason": "transfer", "warnings": [HINTS["transfer"]]}
+        self.epoch += 1
 
     def _job(self, kind: str, work, apply=None, *, workspace: str | None = None) -> dict:
         if self.busy or (self.shift.working and kind!="generate"):
@@ -319,6 +340,9 @@ class ClinicalSession:
                             self.trace.add(kind, failure)
                             if kind=="search":
                                 self.list_status="查詢中斷 ["+failure+"] "+HINTS[failure]
+                            elif failure == "transfer":
+                                self._mark_location_unverified()
+                                message = f"[{failure}] {HINTS[failure]}"
                             elif failure in {"timeout","network","structure","identity"}:
                                 message=f"[{failure}] {HINTS[failure]}"
                         if kind in {"load","search","personal_build"}:
@@ -444,6 +468,18 @@ class ClinicalSession:
         histnos = [s for s in re.split(r"[\s,，;；]+", _text(body, "histnos", 3000)) if s]
         mine = body.get("mine") is True
         doctor, ward = doctor.strip(), ward.strip()
+        if body.get("lookup_selected") is True:
+            self._require_epoch(body)
+            selected = self.current_patient
+            if (
+                mine or doctor or ward or histnos or not selected
+                or not self._location_unverified
+                or not re.fullmatch(r"[0-9]{5,12}", selected.histno)
+            ):
+                raise UserError("目前無法使用此病歷號單查，請重新選取病人。", 409)
+            # Start a fresh roster query. Never auto-select, load, or carry
+            # forward the previous bed, bundle, or encounter after a conflict.
+            histnos = [selected.histno]
         if mine and (doctor or ward or histnos):
             raise UserError("「我的病人」不接受其他查詢條件。")
         mode = (
@@ -480,6 +516,8 @@ class ClinicalSession:
                     self._annotations[k] = self._saved_annotations[ident]
             count = f"{len(result.patients)} 人｜" if result.patients or result.complete else ""
             self.list_status = count + ("清單完整" if result.complete else "清單不完整")
+            if body.get("lookup_selected") is True and result.patients:
+                self.list_status += "｜已改用病歷號單查，請對照原系統確認身分、床位和本次住院後再選取。"
             if result.warnings:
                 distinct = list(dict.fromkeys(w.rstrip("。；") for w in result.warnings))
                 self.list_status += "｜" + "；".join(distinct[:3]) + "。"
@@ -662,6 +700,8 @@ class ClinicalSession:
                                      "residual_count": 0}}
 
     def _action_prepare(self, body: dict) -> dict:
+        if self._location_unverified:
+            raise UserError("床位尚未核對，請先重新查詢並確認本次住院。", 409)
         name = self._workspace(body)
         draft = self.drafts[name]
         try:

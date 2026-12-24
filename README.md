@@ -2,11 +2,13 @@
 
 WardLens 是給台灣 PGY／住院醫師使用的 Windows 工具，分為「本班工作台」、「查房前整理」與「急症處置」。它以唯讀方式整理 VGH EMR 病人清單與選取病人的 admission note、progress note、用藥、生命徵象、檢驗趨勢及報告索引，再由使用者決定是否把「先去識別、再人工預覽」的內容送往 OpenRouter。
 
-> 狀態：`v0.11.0` 是本機網頁介面的 portable pilot，更新燈號與住院核對、新增「我的病人」和跨清單診斷，保留桌面備援。使用者已回報上一版資料載入、AI 與獨立瀏覽器測試可用；新版介面與臨床資料涵蓋仍需院內實機驗收。病歷擷取沿用既有 Requests 流程，主介面不需要 Selenium 或 WebDriver。它不是已核准的醫療器材，不會自動寫回 EMR。
+> 狀態：`v0.11.1` 是本機網頁介面的 portable pilot，更新燈號與住院核對、新增「我的病人」和跨清單診斷，保留桌面備援。使用者已回報上一版資料載入、AI 與獨立瀏覽器測試可用；新版介面與臨床資料涵蓋仍需院內實機驗收。病歷擷取沿用既有 Requests 流程，主介面不需要 Selenium 或 WebDriver。它不是已核准的醫療器材，不會自動寫回 EMR。
 
 **個人版只需下載一包。** 在可信任的個人電腦上，點「設定 → 製作個人版 ZIP」。貼一次 Key 和獨立通關片語，取出 WardLens.exe 旁的私人 ZIP 或按「下載個人版 ZIP」。院內完整解壓，點「解鎖 AI」，不用再輸入長 Key。加密包只供本人使用，請勿上傳 GitHub 或交給他人。[詳細步驟與限制](docs/SHIFT_PILOT.md)
 
 ## 院內測試與問題回報
+
+v0.11.1 改善燈號清單欄位對齊、隱藏病歷號與多行表頭辨識。無法核對的列以原因和數量合併顯示。若整批被略過，請改用病房或病歷號核對。診斷增加表單與清單的結構統計。
 
 同一次登入先比對「醫師燈號」與「我的病人」，再由病房或病歷號整理一床。遇到「需核對」請看卡片上的代碼。請在登出前選「院內測試 → 下載診斷檔 JSON」，按 Ctrl+J 找到 `WardLens-Debug.json`。檔案只記錄固定分類、計數與旗標，分享前請確認內容與院內規定。不要將診斷檔或病歷貼到公開 Issue。
 
@@ -42,7 +44,7 @@ WardLens 是給台灣 PGY／住院醫師使用的 Windows 工具，分為「本�
 
 ## 快速使用
 
-1. [直接下載 v0.11.0 Portable ZIP（含 WardLens.exe）](https://github.com/YHHuan/wardlens/releases/download/v0.11.0/WardLens-Portable.zip)，或從 [GitHub Releases](https://github.com/YHHuan/wardlens/releases) 選 `WardLens-Portable.zip`。不是「Code → Download ZIP」或 `WardLens-Source.zip`。
+1. [直接下載 v0.11.1 Portable ZIP（含 WardLens.exe）](https://github.com/YHHuan/wardlens/releases/download/v0.11.1/WardLens-Portable.zip)，或從 [GitHub Releases](https://github.com/YHHuan/wardlens/releases) 選 `WardLens-Portable.zip`。不是「Code → Download ZIP」或 `WardLens-Source.zip`。
 2. 將 ZIP **完整解壓縮**到本機資料夾；`WardLens.exe`、`runtime`、`app`、`packages` 必須放在一起，不可只複製單一 EXE／BAT。
 3. 雙擊 **`WardLens.exe`**，會出現小控制視窗並優先以 Edge InPrivate 開啟本機工作台；Edge 不可用時嘗試預設瀏覽器。第一次使用「合成資料 Demo」登入，確認能載入 18 人清單。若需查看啟動訊息，可用同包的 `Start-WardLens.bat`。
 4. 真實環境取消 Demo，輸入入口網帳密和自訂本班 PIN（6 至 12 位數字）。帳密只留在本次記憶體，不會儲存。
@@ -54,7 +56,7 @@ WardLens 是給台灣 PGY／住院醫師使用的 Windows 工具，分為「本�
 
 重新整理網頁會失去本次連線憑證，請從控制視窗按「開啟工作台」。需要舊介面時，按「切換桌面備援」、執行 `Start-WardLens-Desktop.bat`，或以 `WardLens.exe --desktop` 啟動。關閉控制視窗或按「結束」會停止本機服務；只關網頁不等於結束程式。操作說明見 [本機工作台](docs/LOCAL_UI.md)。
 
-從舊版升級請關閉舊視窗，將新 ZIP 解壓縮到另一個資料夾，再確認版本為 `0.11.0`。API key、自訂模型與 prompt 沿用原本的本機設定；病歷草稿只在記憶體，不會搬到新版、桌面備援或自動存檔。
+從舊版升級請關閉舊視窗，將新 ZIP 解壓縮到另一個資料夾，再確認版本為 `0.11.1`。API key、自訂模型與 prompt 沿用原本的本機設定；病歷草稿只在記憶體，不會搬到新版、桌面備援或自動存檔。
 
 目標電腦不需要安裝 Python、pip 或套件，也不需要系統管理員權限。若沒有出現視窗，雙擊 `Diagnose-WardLens.bat`；它會保留命令視窗並產生不含病歷、帳密、API key 與絕對使用者路徑的 `WardLens-Diagnostics.txt`。
 

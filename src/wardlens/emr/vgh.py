@@ -23,6 +23,7 @@ from wardlens.emr.base import (
     LoginError,
     RequestBudgetExceeded,
 )
+from wardlens.emr.field import SOURCES, ContextError, FieldTrace, IdentityMismatch, reason_for
 from wardlens.emr.parsers import (
     MissingRosterTable,
     PatientListParser,
@@ -144,11 +145,12 @@ class VGHReadOnlyAdapter:
             cancel_event,
         )
         self._parser = PatientListParser()
+        self.trace = FieldTrace()
         # Fixed names and counters only. No response content, identifiers or URL.
         self.field_counts = dict.fromkeys(
             [
                 f"{mode}_{stat}"
-                for mode in ("doctor", "ward", "chart")
+                for mode in ("doctor", "ward", "chart", "mine")
                 for stat in ("queries", "no_table", "unparsed_rows", "rows", "no_rows")
             ]
             + [
@@ -282,6 +284,7 @@ class VGHReadOnlyAdapter:
         doctor_id: str = "",
         ward: str = "",
         histnos: list[str] | None = None,
+        exact_doctor: bool = False,
     ) -> PatientListResult:
         self._require_login()
         if histnos:
@@ -313,9 +316,18 @@ class VGHReadOnlyAdapter:
                 warnings=warnings,
             )
         code = doctor_id.strip()
-        # The clinician form expects the four-digit light, not the portal login.
+        # Keep legacy desktop behavior. The web form can submit the exact clinician code.
         match = re.fullmatch(r"(?:DOC)?([0-9]{4})[A-Z]?", code, re.I)
+        if exact_doctor and code:
+            if not re.fullmatch(r"[A-Za-z0-9]{2,20}", code):
+                raise EMRError("燈號只接受英文字母及數字。")
+            return self._search_query(doctor_id=code.upper(), ward=ward.strip())
         return self._search_query(doctor_id=match[1] if match else code, ward=ward.strip())
+
+    def search_my_patients(self):
+        """Same read-only roster as the authenticated landing page, explicitly selected."""
+        self._require_login()
+        return self._search_query(mine=True)
 
     def _roster_url(self, *, doctor_id: str = "", ward: str = "", histno: str = "") -> str:
         params = {
@@ -335,11 +347,26 @@ class VGHReadOnlyAdapter:
         return f"{self.qemr}?{urlencode(params)}"
 
     def _search_query(
-        self, *, doctor_id: str = "", ward: str = "", histno: str = ""
+        self, *, doctor_id: str = "", ward: str = "", histno: str = "", mine: bool = False
     ) -> PatientListResult:
-        mode = "chart" if histno else "doctor" if doctor_id else "ward"
+        mode = "mine" if mine else "chart" if histno else "doctor" if doctor_id else "ward"
+        if doctor_id:
+            kind = (
+                "digits"
+                if doctor_id.isdigit()
+                else "prefix"
+                if doctor_id.upper().startswith("DOC")
+                else "suffix"
+                if re.fullmatch("[0-9]+[A-Za-z]", doctor_id)
+                else "other_format"
+            )
+            self.trace.add(mode, kind)
         self.field_counts[f"{mode}_queries"] += 1
-        current_url: str | None = self._roster_url(doctor_id=doctor_id, ward=ward, histno=histno)
+        current_url: str | None = (
+            f"{self.qemr}?action=findPatient&srnId=DRWEBAPP&"
+            if mine
+            else self._roster_url(doctor_id=doctor_id, ward=ward, histno=histno)
+        )
         patients: list[PatientSummary] = []
         warnings: list[str] = []
         seen_urls: set[str] = set()
@@ -357,9 +384,26 @@ class VGHReadOnlyAdapter:
             page = self._get(current_url)
             try:
                 parsed = self._parser.parse(page.text, page.url)
-            except InterfaceChangedError:
+            except InterfaceChangedError as exc:
                 self.field_counts[f"{mode}_no_table"] += 1
+                shape = self._roster_shape(page.text)
+                event = (
+                    "multiple_tables"
+                    if not isinstance(exc, MissingRosterTable)
+                    else "form_only"
+                    if shape["has_filter"]
+                    else "no_table"
+                )
+                self.trace.add(mode, event, **shape)
                 raise
+            if not parsed.patients or parsed.warnings:
+                self.trace.add(
+                    mode,
+                    "unparsed" if parsed.warnings else "empty_rows",
+                    rows=len(parsed.patients),
+                    skipped=len(parsed.warnings),
+                    **self._roster_shape(page.text),
+                )
             self.field_counts[f"{mode}_unparsed_rows"] += len(parsed.warnings)
             pages += 1
             if parsed.fingerprint in seen_fingerprints:
@@ -407,8 +451,38 @@ class VGHReadOnlyAdapter:
                     0, "院內有回應，但無法核對清單欄位。請用病歷號單獨查詢，並查看院內測試。"
                 )
             elif doctor_id:
-                warnings.append("未讀到可核對的病人。請用四碼燈號單獨查詢，並核對院內清單。")
+                warnings.append(
+                    "燈號查詢未讀到病人。請比對院內原系統的輸入格式，或另選「我的病人」。"
+                )
+        self.trace.add(
+            mode,
+            "ok" if complete else "partial" if patients else "no_results",
+            rows=len(patients),
+            pages=pages,
+            declared=declared_total,
+            with_case=sum(bool(p.case_no) for p in patients),
+            with_bed=sum(bool(p.ward and p.bed) for p in patients),
+        )
         return PatientListResult(patients, complete, pages, declared_total, warnings)
+
+    @staticmethod
+    def _roster_shape(text):
+        # Only count structural features, never capture cell, attribute or header text.
+        soup = BeautifulSoup(text, "html.parser")
+        labels = [
+            PatientListParser._normalize_header(c.get_text(strip=True))
+            for c in soup.find_all(["td", "th"])
+        ]
+        return dict(
+            tables=len(soup.find_all("table")),
+            data_rows=len(soup.find_all("tr")),
+            header_count=len(soup.find_all("th")),
+            has_table=int(soup.find(id="patlist") is not None),
+            has_filter=int(soup.find(attrs={"name": re.compile("^drid$", re.I)}) is not None),
+            has_chart=int(any(k in labels for k in PatientListParser._chart_headers)),
+            has_case=int(any(k in labels for k in ("住院序號", "住院號", "caseno"))),
+            has_bed=int(any(k in labels for k in ("床號", "病床號", "病房床號"))),
+        )
 
     def fetch_patient_bundle(
         self, patient: PatientSummary, *, history_year: int | None = None
@@ -591,6 +665,7 @@ class VGHReadOnlyAdapter:
                     source_type in {"lab_dchm", "lab_durin"}
                     and source_type[4:].upper() not in self._lab_categories
                 ):
+                    self.trace.add(source_type, "no_menu")
                     continue
                 self._check_cancelled()
                 try:
@@ -603,6 +678,15 @@ class VGHReadOnlyAdapter:
                         expected_id=expected_id,
                         patient=patient,
                     )
+                    self.trace.add(
+                        source_type,
+                        "ok"
+                        if record and record.status != "empty_unverified"
+                        else "unverified_empty",
+                    )
+                    if not record:
+                        failed_types.add(source_type)
+                        bundle.warnings.append(f"{title}：未取得可核對內容。")
                     if record:
                         self._add_checked_record(bundle, record)
                         if source_type in {"weight", "treatment"}:
@@ -629,6 +713,7 @@ class VGHReadOnlyAdapter:
                     ValueError,
                 ) as exc:
                     failed_types.add(source_type)
+                    self.trace.add(source_type, reason_for(exc))
                     bundle.warnings.append(f"{title}：{self._safe_error(exc)}")
             if shift:
                 if not urgent:
@@ -652,6 +737,9 @@ class VGHReadOnlyAdapter:
                 "已取消載入；保留已取得資料，尚未完成的檢驗／報告不可視為沒有資料。"
             )
         except RequestBudgetExceeded as exc:
+            self.trace.add(
+                "urgent" if urgent else "card" if shift else "load", "limit", requests=budget.used
+            )
             bundle.coverage.update(
                 lab_categories_complete=False,
                 report_discovery_complete=False,
@@ -666,12 +754,23 @@ class VGHReadOnlyAdapter:
             self._active_budget = None
             self._result_histno = ""
         bundle.coverage["available_lab_years"] = sorted(self._lab_years, reverse=True)
+        if "report_index_pages" in bundle.coverage:
+            c = bundle.coverage
+            self.trace.add(
+                "report",
+                "partial" if c.get("report_failed") or c.get("report_skipped") else "ok",
+                pages=c["report_index_pages"],
+                read=c.get("report_loaded"),
+                skipped=c.get("report_skipped"),
+                failures=c.get("report_failed"),
+                candidates=c.get("report_candidates"),
+            )
         if shift:
             bundle.coverage.update(failed_sources=sorted(failed_types), requests=budget.used)
         if not bundle.records and not (
             bundle.coverage.get("cancelled") or bundle.coverage.get("yielded")
         ):
-            raise IncompleteFetchError("沒有取得任何臨床資料；請勿把空白視為無異常。")
+            raise ContextError("empty")
         if "vital_signs" in failed_types:
             bundle.warnings.append("生命徵象 TPR 未載入；須由床邊／護理系統補充，目前數值未知。")
         bundle.warnings = list(dict.fromkeys(bundle.warnings))
@@ -802,6 +901,9 @@ class VGHReadOnlyAdapter:
                     KeyError,
                 ) as exc:
                     coverage["lab_categories_complete"] = False
+                    self.trace.add(
+                        source_type if source_type in SOURCES else "lab_other", reason_for(exc)
+                    )
                     bundle.warnings.append(f"檢驗類別：{self._safe_error(exc)}")
             if category_loaded:
                 coverage["lab_categories_loaded"] += 1
@@ -1103,6 +1205,7 @@ class VGHReadOnlyAdapter:
                     KeyError,
                 ) as exc:
                     discovery_complete = False
+                    self.trace.add("report_index", reason_for(exc))
                     bundle.warnings.append(f"歷史報告索引：{self._safe_error(exc)}")
         coverage["report_discovery_complete"] = discovery_complete
         coverage["report_unknown_date"] = unknown_dates
@@ -1196,6 +1299,7 @@ class VGHReadOnlyAdapter:
                 KeyError,
             ) as exc:
                 coverage["report_failed"] += 1
+                self.trace.add("report", reason_for(exc))
                 self.field_counts["report_failed"] += 1
                 bundle.warnings.append(f"報告明細：{self._safe_error(exc)}")
             self._notify(
@@ -1444,7 +1548,7 @@ class VGHReadOnlyAdapter:
         self, patient: PatientSummary, budget: _RequestBudget, *, shift: bool
     ) -> PatientSummary:
         if shift and not (patient.bed and patient.ward):
-            raise IncompleteFetchError("缺少病房或床號，請重新核對院內名單。")
+            raise ContextError("location_missing")
         budget.consume()
         # Use the same minimal context request as the validated lab reader.
         # A form-only response may require the complete chart-search form.
@@ -1454,15 +1558,15 @@ class VGHReadOnlyAdapter:
             roster = self._parser.parse(search.text, search.url)
         except MissingRosterTable:
             self.field_counts["context_no_table"] += 1
+            self.trace.add("context", "fallback", **self._roster_shape(search.text))
             budget.consume()
             search = self._get(self._roster_url(histno=patient.histno))
             try:
                 roster = self._parser.parse(search.text, search.url)
             except InterfaceChangedError as exc:
                 self.field_counts["context_no_table"] += 1
-                raise IncompleteFetchError(
-                    "病歷號複查未取得清單表格，已停止。請確認原系統並查看院內測試。"
-                ) from exc
+                self.trace.add("context", "no_table", **self._roster_shape(search.text))
+                raise ContextError("no_table") from exc
         self.field_counts["context_unparsed_rows"] += len(roster.warnings)
         matches = [p for p in roster.patients if p.histno == patient.histno]
         if (
@@ -1473,7 +1577,27 @@ class VGHReadOnlyAdapter:
             and roster.declared_total != len(roster.patients)
         ):
             self.field_counts["context_mismatch"] += 1
-            raise IncompleteFetchError("無法唯一核對目前病歷號與住院，請更新名單。")
+            reason = (
+                "incomplete_roster"
+                if roster.warnings
+                or roster.next_url
+                or (
+                    roster.declared_total is not None
+                    and roster.declared_total != len(roster.patients)
+                )
+                else "ambiguous"
+                if matches
+                else "no_match"
+            )
+            self.trace.add(
+                "context",
+                reason,
+                matches=len(matches),
+                rows=len(roster.patients),
+                skipped=len(roster.warnings),
+                declared=roster.declared_total,
+            )
+            raise ContextError(reason)
         current = matches[0]
         if (
             (patient.case_no and current.case_no and patient.case_no != current.case_no)
@@ -1482,49 +1606,135 @@ class VGHReadOnlyAdapter:
             or (patient.name and current.name and current.name != patient.name)
         ):
             self.field_counts["context_mismatch"] += 1
-            raise IncompleteFetchError("名單、床位或住院序號已變動，已停止載入。")
+            reason = (
+                "case_changed"
+                if patient.case_no and current.case_no and patient.case_no != current.case_no
+                else "location_missing"
+                if (patient.ward and not current.ward) or (patient.bed and not current.bed)
+                else "transfer"
+                if (patient.ward and patient.ward != current.ward)
+                or (patient.bed and patient.bed != current.bed)
+                else "name_changed"
+            )
+            self.trace.add("context", reason)
+            raise ContextError(reason)
         budget.consume()
         context = self._get(self._url("findEmr", histno=patient.histno))
         soup = BeautifulSoup(context.text, "html.parser")
         if not clean_text(soup.get_text(" ", strip=True)):
-            raise IncompleteFetchError("病人 context 頁為空，已停止載入。")
+            raise ContextError("context_empty")
         # Check the chart before probing any secondary selector, then check the
         # resolved encounter as well, even when the original row lacked a case.
         patient = replace(patient, case_no=current.case_no or patient.case_no)
         self._assert_identity(soup, context.url, patient)
-        case_no = current.case_no or self._resolve_case_no(patient, budget)
+        case_no = current.case_no
+        selector_reason = "case_missing"
+        if not case_no:
+            case_no, selector_reason = self._resolve_case_no(patient, budget)
         if patient.case_no and patient.case_no != case_no:
             self.field_counts["context_mismatch"] += 1
-            raise IncompleteFetchError("無法再次核對住院序號，請更新名單。")
+            raise ContextError("case_changed" if case_no else selector_reason)
         if not case_no and shift:
             self.field_counts["context_mismatch"] += 1
-            raise IncompleteFetchError("無法唯一核對本次住院，未進入背景讀取。")
+            raise ContextError(selector_reason)
         if case_no and not patient.case_no:
             patient = replace(patient, case_no=case_no)
             self._assert_identity(soup, context.url, patient)
         self._observe_lab_categories(soup, context.url, patient)
         self.field_counts["context_confirmed"] += 1
+        self.trace.add("context", "ok", has_case=int(bool(patient.case_no)))
         return patient
 
-    def _resolve_case_no(self, patient: PatientSummary, budget: _RequestBudget) -> str:
+    def _resolve_case_no(self, patient: PatientSummary, budget: _RequestBudget) -> tuple[str, str]:
         budget.consume()
         page = self._get(self._url("findPbv", histno=patient.histno))
         soup = BeautifulSoup(page.text, "html.parser")
         self._assert_identity(soup, page.url, patient)
-        candidates: set[str] = set()
-        for option in soup.find_all("option", value=True):
-            raw = str(option["value"])
+        options = soup.find_all("option", value=True)
+        active, unknown, closed = set(), set(), set()
+        invalid = 0
+        unparsed_selects = set()
+        encounter_selects = set()
+        for option in options:
+            raw = str(option["value"]).strip()
             params = parse_qsl(urlparse(raw).query or raw.lstrip("?&"), keep_blank_values=True)
-            for key, value in params:
-                if key.lower() in {"histno", "hisid"} and value != patient.histno:
-                    return ""
-                if key.lower() in {"caseno", "case", "adicase"}:
-                    if re.search(r"已出院|結案|discharged", option.get_text(" ", strip=True), re.I):
-                        return ""
-                    if not re.fullmatch(r"[A-Za-z0-9-]{4,24}", value):
-                        return ""
-                    candidates.add(value)
-        return next(iter(candidates)) if len(candidates) == 1 else ""
+            if any(
+                k.lower() in {"histno", "hisid", "phistnum", "adistno", "mrn", "chartno"}
+                and value != patient.histno
+                for k, value in params
+            ):
+                self.trace.add("selector", "identity")
+                raise ContextError("identity")
+            values = {value for k, value in params if k.lower() in {"caseno", "case", "adicase"}}
+            # Some selects put the encounter directly in the value. Only
+            # recognize this in an explicitly named encounter selector.
+            parent = option.find_parent("select")
+            if (
+                not values
+                and parent
+                and str(parent.get("name", "")).lower() in {"caseno", "adicase"}
+                and raw not in {"", "0", "-1"}
+            ):
+                values.add(raw)
+            if not values:
+                if raw not in {"", "0", "-1"}:
+                    unparsed_selects.add(id(parent))
+                continue
+            encounter_selects.add(id(parent))
+            label = option.get_text(" ", strip=True)
+            if len(values) != 1 or not re.fullmatch(r"[A-Za-z0-9-]{4,24}", next(iter(values))):
+                invalid += 1
+                continue
+            value = values.pop()
+            discharged = bool(
+                re.search(
+                    r"已出院|已結案|(?:^|\s)結案(?:$|\s)|(?<!not )\bdischarged\b", label, re.I
+                )
+            )
+            current = bool(
+                re.search(
+                    r"住院中|尚未出院|未出院|本次住院|目前住院|\bcurrent admission\b", label, re.I
+                )
+            )
+            if (discharged and current) or re.search(
+                r"非住院中|非本次住院|not (?:the )?current admission", label, re.I
+            ):
+                invalid += 1
+            elif discharged:
+                closed.add(value)
+            elif current:
+                active.add(value)
+            else:
+                unknown.add(value)
+        invalid += len(unparsed_selects & encounter_selects)
+        candidates = active | unknown
+        reason = "case_missing"
+        resolved = ""
+        if invalid or closed & candidates:
+            reason = "case_format"
+        elif len(active) == 1 and not (unknown - active):
+            resolved = next(iter(active))
+            reason = "selected_current"
+        elif len(candidates) == 1 and not closed:
+            resolved = next(iter(candidates))
+            reason = "selected_unique"
+        elif candidates:
+            reason = "case_multiple"
+        elif closed:
+            reason = "case_closed"
+        elif options:
+            reason = "case_format"
+        self.trace.add(
+            "selector",
+            reason,
+            options=len(options),
+            open=len(active),
+            closed=len(closed),
+            unknown=len(unknown),
+            invalid=invalid,
+            candidates=len(candidates),
+        )
+        return resolved, reason
 
     def _get(self, url: str) -> _FetchedPage:
         self._check_cancelled()
@@ -1734,7 +1944,7 @@ class VGHReadOnlyAdapter:
         # Check explicit header identifiers before minimization. Never infer patient
         # identity from unlabeled digits buried in notes or result values.
         if not cls._matches_link(url, patient, need_case=need_case):
-            raise InterfaceChangedError("回應的病歷號或住院序號不符，已略過。")
+            raise IdentityMismatch("回應的病歷號或住院序號不符，已略過。")
         visible = soup.get_text(" ", strip=True)
         charts = re.findall(
             r"(?:病歷(?:號碼?|編號)|\bMRN|\bhistno|\bchart\s*no\.?)\s*[:：#]?\s*(\d{5,12})(?!\d)",
@@ -1742,13 +1952,13 @@ class VGHReadOnlyAdapter:
             re.I,
         )
         if any(chart != patient.histno for chart in charts):
-            raise InterfaceChangedError("頁面病歷號與選取病人不符，已略過。")
+            raise IdentityMismatch("頁面病歷號與選取病人不符，已略過。")
         if patient.name:
             names = re.findall(
                 r"(?:病人姓名|患者姓名|\bpatient\s+name)\s*[:：]\s*([^\s|,;，；]+)", visible, re.I
             )
             if any(name != patient.name and not re.search(r"[○＊*]", name) for name in names):
-                raise InterfaceChangedError("頁面病人姓名與選取病人不符，已略過。")
+                raise IdentityMismatch("頁面病人姓名與選取病人不符，已略過。")
         if patient.case_no and not longitudinal:
             cases = re.findall(
                 r"(?:住院序號|住院編號|住院號碼?|\bcase\s*no\.?)\s*[:：#]?\s*([a-z0-9-]{4,24})(?![a-z0-9-])",
@@ -1756,7 +1966,7 @@ class VGHReadOnlyAdapter:
                 re.I,
             )
             if any(case != patient.case_no for case in cases):
-                raise InterfaceChangedError("頁面住院序號不符，已略過。")
+                raise IdentityMismatch("頁面住院序號不符，已略過。")
 
     @classmethod
     def _clinical_detail_anchor(

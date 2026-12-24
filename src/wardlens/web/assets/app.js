@@ -791,6 +791,7 @@
         for (const key of Object.keys(workspaces)) clearWorkspaceLocal(key);
         for (const input of document.querySelectorAll("input:not([type=checkbox]),textarea")) input.value="";
         $("patient-list").replaceChildren(); $("overview").replaceChildren();
+        clearField();
         for (const name of ["snapshot","selected-patient","status","list-status","notice-text","field-result"]) setText(name,"");
         state=null; renderedPatients=""; renderedOverview=""; sourceCache.clear(); trendCache.clear();
         clearClipboardIfSame();
@@ -812,7 +813,7 @@
     state = incoming;
     const jobNeedsAdoption = processJob(state.job), forceDrafts = epochChanged || jobNeedsAdoption;
     if (epochChanged) {
-      closePreview(); for (const key of Object.keys(workspaces)) clearWorkspaceLocal(key);
+      clearField(); closePreview(); for (const key of Object.keys(workspaces)) clearWorkspaceLocal(key);
       transformedDrafts.clear(); sourceCache.clear(); trendCache.clear();
       renderedOverview = ""; renderedPatients = "";
     }
@@ -820,6 +821,7 @@
     setText("version", "v" + state.version); setText("status", state.status);
     setText("login-state", state.logged_in ? (state.demo ? "Demo 已登入" : "院內系統已登入") : "登入");
     setText("list-status", state.list_status);
+    $("search-debug").hidden = !(state.list_status.includes("清單不完整") || state.list_status.includes("查詢中斷"));
     if (!demoDirty) $("demo").checked = Boolean(state.demo);
     if (state.logged_in && !previousLoggedIn) $("login-panel").open = false;
     $("patient-tools").hidden = $("patient-heading").hidden || !state.selected_id;
@@ -1025,7 +1027,10 @@
   },"submit");
   bind("end-locked",async()=>{if(window.confirm("結束並清除本班？")){await action("close");disconnect();}});
   function updateSearchMode(){
-    for (const [mode,id] of [["doctor","doctor-id"],["ward","ward"],["chart","histnos"]]) $(id).hidden=$("search-by").value!==mode;
+    const choice=$("search-by").value;
+    for (const [mode,id] of [["doctor","doctor-id"],["ward","ward"],["chart","histnos"]]) $(id).hidden=choice!==mode;
+    $("lookup-hint").hidden=!["doctor","mine"].includes(choice);
+    setText("lookup-hint",choice==="mine"?"使用目前登入帳號的院內首頁清單，不套用燈號。":"保留前後英文字母，請照院內查詢欄輸入。");
   }
   bind("search-by",updateSearchMode,"change");
   async function annotate(fields) {
@@ -1049,9 +1054,37 @@
   bind("save-defaults",()=>preferences("save"));bind("forget-defaults",()=>preferences("clear"));
   bind("save-cache",()=>preferences("cache"));
   bind("purge-cache",async()=>{if(window.confirm("刪除此 Windows 帳戶下的所有 WardLens 數值暫存？")){await action("shift_purge");await refreshState();notice("已清除電腦暫存。","success");}});
+  bind("search-debug",()=>{selectTab("browser");$("field-run").click();});
+  const stageNames={mine:"我的病人",doctor:"燈號",ward:"病房",chart:"病歷號",context:"病歷核對",selector:"住院選單",
+    load:"單床載入",card:"選床整理",urgent:"急查",search:"清單查詢",cache:"快照",report:"報告明細",report_index:"報告索引",
+    profile:"基本資料",vital_signs:"生命徵象",weight:"體重",treatment:"治療處置",medication:"用藥",lab_cbc:"血球",
+    lab_chemistry:"生化",lab_dchm:"一般生化",lab_durin:"尿液常規",lab_other:"其他檢驗",admission_note:"入院病歷",progress_note:"病程"};
+  const outcomes={begin:"開始",ok:"已讀取",partial:"有缺漏或需核對",no_table:"找不到表格",no_match:"無相符病歷",
+    unparsed:"有未辨識列",form_only:"只辨識到查詢欄",empty_rows:"表格未讀到資料列",no_results:"無可核對結果",
+    case_format:"住院選單格式未辨識",case_missing:"選單缺序號",case_closed:"只有已結束的住院",case_multiple:"無法唯一辨識本次住院",
+    case_changed:"住院序號不符",identity:"身分不符",transfer:"床位變更",location_missing:"床位資料不足",name_changed:"姓名不符",
+    ambiguous:"有多筆候選",incomplete_roster:"清單不完整",context_empty:"病歷頁空白",network:"連線失敗",timeout:"逾時",
+    structure:"頁面格式未辨識",login:"連線失效",fallback:"改用完整表單",limit:"達讀取上限",no_menu:"未提供分類選單",
+    unverified_empty:"無可讀資料列",refresh:"重新讀取",selected_current:"唯一明確住院中",selected_unique:"單一序號",reused:"沿用快照"};
+  function clearField(){
+    $("field-steps").replaceChildren();
+    setText("field-feedback","");setText("field-result","");
+  }
   for(const id of ["field-run","field-save"])bind(id,async()=>{
     const r=await action("shift_report"),text=JSON.stringify(r.report,null,2);
-    setText("field-result",text); if(id==="field-save")download("WardLens-Field.json","application/json",text);
+    clearField();
+    const events=r.report.trace?.events || [];
+    const steps=events.filter(item=>!["begin","digits","prefix","suffix","other_format"].includes(item.event)).slice(-12).reverse();
+    for (const item of steps) {
+      const row=element("div",null,"field-step");
+      row.append(element("strong",stageNames[item.stage]||item.stage),element("span",outcomes[item.event]||item.event),element("code",item.event));
+      $("field-steps").append(row);
+    }
+    setText("field-result",text);
+    if(id==="field-save"){
+      download("WardLens-Debug.json","application/json",text);
+      setText("field-feedback","已請瀏覽器下載 WardLens-Debug.json，請按 Ctrl+J 確認。");
+    } else setText("field-feedback",events.length?"本班最近的步驟 · 新到舊。完整診斷內容列於下方。":"本班還沒有查詢步驟。");
   });
   document.querySelectorAll("[data-tab]").forEach(node => node.addEventListener("click", () => selectTab(node.dataset.tab)));
   bind("dismiss-notice", () => notice(""));
@@ -1073,7 +1106,7 @@
   bind("search-form", () => exclusive(async () => {
     if ((hasDraftEdits() || state.shift.jobs.length) && !window.confirm("重新查詢會清除目前草稿、回答、本班卡片與待辦，確定繼續？")) return;
     const mode=$("search-by").value;
-    const payload={doctor_id:mode==="doctor"?$("doctor-id").value.trim():"",ward:mode==="ward"?$("ward").value.trim():"",histnos:mode==="chart"?$("histnos").value.trim():""};
+    const payload={mine:mode==="mine",doctor_id:mode==="doctor"?$("doctor-id").value.trim():"",ward:mode==="ward"?$("ward").value.trim():"",histnos:mode==="chart"?$("histnos").value.trim():""};
     $("patient-filter").value=""; closePreview();selectTab("shift");await startJob("search",payload,true);
   }), "submit");
   bind("patient-filter", () => { if (state) { renderPatients(); updateControls(); } }, "input");

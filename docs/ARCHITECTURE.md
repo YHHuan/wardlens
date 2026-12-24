@@ -29,7 +29,7 @@ exact outbound preview + SHA-256
                                   safe Markdown / plain-text copy
 ```
 
-The v0.10 main UI uses an ordinary browser, preferably installed Edge InPrivate on Windows. It does not use Selenium or WebDriver. EMR login, cookies, fetching and LLM streaming remain in Python; a single Requests adapter serializes reads and revalidates each selected encounter. The independent WebDriver diagnostic is a feasibility probe for a future EMR adapter.
+The v0.11 main UI uses an ordinary browser, preferably installed Edge InPrivate on Windows. It does not use Selenium or WebDriver. EMR login, cookies, fetching and LLM streaming remain in Python; a single Requests adapter serializes reads and revalidates each selected encounter. The independent WebDriver diagnostic is a feasibility probe for a future EMR adapter.
 
 `web/launcher.py` owns the controller window and server lifecycle. `web/server.py` serves a fixed static allowlist and authenticated JSON API. `services/session.py` owns clinical state, jobs, preview integrity, settings and credential access. `services/rounding.py` builds the clinical overview; `web/assets/` renders it and the two AI workspaces. The target computer needs no Node, frontend build, CDN scripts or remote fonts.
 

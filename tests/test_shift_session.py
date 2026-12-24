@@ -201,3 +201,74 @@ def test_overnight_temperature_has_a_bounded_window_and_report_status_is_literal
     assert "陰性" not in result["reports"][0]
     b.records = [SourceRecord("report_index", "Culture", "Blood culture")]
     assert "內文" in summary(b)["reports"][0]
+
+
+def test_session_debug_events_persist_across_rosters_until_logout(app):
+    from wardlens.emr.field import ContextError
+
+    def fail(*args, **kwargs):
+        raise ContextError("case_multiple")
+
+    app.adapter.fetch_shift = fail
+    queue(app, 1)
+    job = finished(app)[0]
+    assert job["status"] == "blocked" and job["summary"]["reason"] == "case_multiple"
+    app.action("search", {"ward": "D101"})
+    wait_for(lambda: not app.busy)
+    data = app.action("shift_report", {})["report"]
+    assert any(e["event"] == "case_multiple" for e in data["trace"]["events"])
+    assert data["trace"]["events"][-1]["stage"] == "ward"
+    assert all(word not in str(data) for word in ("D101", "TESTCODE", "90000001", "654321"))
+    app.action("logout", {})
+    assert app.action("shift_report", {})["report"]["trace"]["events"] == []
+
+
+def test_trace_only_accepts_known_stages_codes_and_bounded_integer_counts():
+    from wardlens.emr.field import FieldTrace
+
+    trace = FieldTrace()
+    trace.add("ward", "PRIVATE")
+    trace.add("PRIVATE", "ok")
+    for _ in range(170):
+        trace.add(
+            "load", "begin", rows=30000, read="PRIVATE", notes="PRIVATE", private=123, missing=-1
+        )
+    snapshot = trace.snapshot()
+    assert snapshot["earlier_events_dropped"] == 10
+    assert snapshot["events"] == [{"stage": "load", "event": "begin", "rows": 9999}] * 160
+
+
+def test_informational_report_scope_is_not_itself_missing_data(app):
+    patient = next(iter(app.patients.values()))
+    data = PatientBundle(
+        patient,
+        records=[
+            SourceRecord("vital_signs", "TPR", "Date\tTime\tHR bpm\n2026-12-21\t12:00\t90"),
+            SourceRecord(
+                "lab_chemistry", "chemistry", "Date\tTime\tNa (mmol/L)\n2026-12-21\t12:00\t136"
+            ),
+        ],
+    )
+    data.warnings = [
+        "回溯報告已讀取 1 頁索引、3／3 份可讀明細。",
+        "近期卡只讀報告索引首頁，仍有其他頁面可查。",
+    ]
+    card = summary(data)
+    assert not card["warnings"] and len(card["notices"]) == 2
+    data.coverage["failed_sources"] = ["medication"]
+    assert "用藥" in summary(data)["warnings"][0]
+    data.coverage = {"report_failed": 1}
+    assert "報告明細" in summary(data)["warnings"][0]
+
+
+def test_transport_fault_does_not_claim_an_encounter_changed(app):
+    import requests
+
+    def fail(*args, **kwargs):
+        raise requests.Timeout("PRIVATE")
+
+    app.adapter.fetch_shift = fail
+    queue(app, 1)
+    blocked = finished(app)[0]
+    assert blocked["summary"]["reason"] == "timeout"
+    assert "PRIVATE" not in str(app.action("shift_report", {}))

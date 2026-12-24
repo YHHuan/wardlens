@@ -311,3 +311,100 @@ def test_shift_observed_extra_lab_panels_weight_and_treatment(adapter):
     query = next(q for a, q in adapter.session.calls if a == "findVts")
     assert query["pbvtype"] == ["HWS"] and query["caseno"] == [PATIENT.case_no]
     assert snapshot.coverage["requests"] <= 21
+
+
+@pytest.mark.parametrize("code", ["DOC0123B", "0123B", "0123"])
+def test_exact_web_clinician_codes_are_not_all_the_same_query(adapter, code):
+    adapter.search_patients(doctor_id=code.lower(), exact_doctor=True)
+    assert len(adapter.session.calls) == 1
+    assert adapter.session.calls[0][1]["drid"] == [code]
+    assert code not in str(adapter.trace.snapshot())
+    adapter.search_my_patients()
+    assert adapter.session.calls[-1][1] == {"action": ["findPatient"], "srnId": ["DRWEBAPP"]}
+    assert adapter.field_counts["mine_rows"] == 1
+
+
+def test_unparsed_roster_shape_drops_text_headers_and_urls(adapter, monkeypatch):
+    from wardlens.emr.vgh import _FetchedPage
+
+    page = '<form><input name="drid" value="SECRET_CODE"><table><tr><th>SECRET_NAME</th></tr></table></form>'
+    monkeypatch.setattr(adapter, "_get", lambda url: _FetchedPage(page, url))
+    with pytest.raises(InterfaceChangedError):
+        adapter.search_patients(doctor_id="AA1234")
+    trace = adapter.trace.snapshot()
+    assert "SECRET" not in str(trace) and "AA1234" not in str(trace)
+    assert trace["events"][-1]["event"] == "form_only"
+    assert trace["events"][-1]["header_count"] == 1
+
+
+def set_selector(adapter, monkeypatch, html):
+    from wardlens.emr.vgh import _FetchedPage
+
+    adapter.session.patients = [replace(PATIENT, case_no="")]
+    original = adapter._get
+
+    def get(url):
+        if parse_qs(urlparse(url).query)["action"] == ["findPbv"]:
+            return _FetchedPage(html, url)
+        return original(url)
+
+    monkeypatch.setattr(adapter, "_get", get)
+    return adapter.session.patients[0]
+
+
+@pytest.mark.parametrize(
+    "current",
+    [
+        '<option value="?caseno=CASE0001">住院中</option>',
+        '<select name="caseno"><option value="CASE0001">目前住院</option></select>',
+    ],
+)
+def test_distinguish_explicit_current_stay_and_closed_history(adapter, monkeypatch, current):
+    html = '<option selected value="?caseno=OLD0002">已出院</option>' + current
+    patient = set_selector(adapter, monkeypatch, html)
+    assert adapter.validate_shift(patient) == PATIENT
+    event = adapter.trace.snapshot()["events"][-2]
+    assert event["event"] == "selected_current" and event["closed"] == 1 and event["open"] == 1
+    assert "OLD0002" not in str(event)
+
+
+@pytest.mark.parametrize(
+    ("html", "code"),
+    [
+        ('<option value="?caseno=OLD0002">已出院</option>', "case_closed"),
+        (
+            '<option value="?caseno=OLD0002">已出院</option><option selected value="?caseno=CASE0001">1</option>',
+            "case_multiple",
+        ),
+        (
+            '<option selected value="?caseno=CASE0001">住院中</option><option value="?caseno=CASE0002">住院中</option>',
+            "case_multiple",
+        ),
+        (
+            '<option value="?caseno=CASE0001">住院中</option><option value="?caseno=CASE0002">2</option>',
+            "case_multiple",
+        ),
+        ('<option value="?caseno=CASE0001&histno=90000124">住院中</option>', "identity"),
+        ('<option value="CASE0001">住院中</option>', "case_format"),
+        ('<option value="?caseno=CASE0001&caseno=CASE0002">住院中</option>', "case_format"),
+        ("<p>nothing</p>", "case_missing"),
+    ],
+)
+def test_never_guess_ambiguous_encounter_even_if_first_or_selected(
+    adapter, monkeypatch, html, code
+):
+    from wardlens.emr.field import ContextError
+
+    patient = set_selector(adapter, monkeypatch, html)
+    with pytest.raises(ContextError) as error:
+        adapter.fetch_shift(patient)
+    assert error.value.reason == code
+    assert not any(action == "findTpr" for action, _ in adapter.session.calls)
+    assert "CASE000" not in str(adapter.trace.snapshot())
+
+
+def test_roster_placeholder_case_and_new_badge():
+    html = roster(replace(PATIENT, case_no="—", name="New 測試甲"))
+    assert PatientListParser().parse(html, "https://example.invalid").patients == [
+        replace(PATIENT, case_no="")
+    ]

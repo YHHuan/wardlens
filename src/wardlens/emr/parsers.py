@@ -109,7 +109,7 @@ class PatientListParser:
                 warnings.append("有一列無法辨識病歷號，已略過。")
                 continue
             name = self._roster_text(self._exact(cells, header_map, self._name_headers))
-            name = re.sub(r"^[（(]N[）)]\s*", "", name, flags=re.I)
+            name = re.sub(r"^(?:[（(]N[）)]\s*|New\s+(?=[\u3400-\u9fff]))", "", name, flags=re.I)
             ward = self._exact(
                 cells, header_map, ("病房", "病房號", "病房別", "護理站", "ward", "wardno", "wd")
             )
@@ -226,7 +226,7 @@ class PatientListParser:
         case_cell = self._exact(
             cells, header_map, ("住院序號", "住院號", "住院號碼", "住院編號", "caseno", "adicase")
         )
-        if case_cell:
+        if case_cell and case_cell not in {"-", "--", "—", "未提供"}:
             cases.add(case_cell)
         for anchor in row.find_all("a", href=True):
             if anchor.find_parent("tr") is not row:

@@ -356,3 +356,11 @@ tr{break-inside:avoid}
 @media(max-width:1080px){.model-picker{grid-template-columns:1fr 1fr}.search-switch{grid-template-columns:1fr}}
 @media(max-width:620px){.model-picker,.patient-list{grid-template-columns:1fr}}
 @media print{#patient-tools{display:none!important}}
+.lookup-hint{display:block;color:var(--muted);font-size:.77rem;line-height:1.45;margin:5px 0}
+#search-debug{grid-column:1/-1}
+.field-steps:not(:empty){margin:12px 0;border:1px solid var(--line);border-radius:9px;overflow:hidden}
+.field-step{display:grid;grid-template-columns:1fr 2fr 1.2fr;gap:.45rem;align-items:center;padding:8px 12px;font-size:.88rem}
+.field-step:not(:last-child){border-bottom:1px solid var(--line)}
+.field-step strong{color:#0a635d}
+.field-step code{color:var(--muted);font-size:.8rem;overflow-wrap:anywhere}
+@media(max-width:570px){.field-step{grid-template-columns:1fr 2fr}.field-step code{grid-column:2}}

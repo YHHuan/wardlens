@@ -20,6 +20,7 @@ from wardlens import __version__
 from wardlens.config import DEEP_PROFILES, DEFAULT_PROFILES, AppSettings, DeveloperConfigError
 from wardlens.emr.base import EMRError
 from wardlens.emr.demo import DemoEMRAdapter
+from wardlens.emr.field import HINTS, FieldTrace, reason_for
 from wardlens.emr.vgh import VGHReadOnlyAdapter
 from wardlens.llm.oauth import OpenRouterOAuth
 from wardlens.llm.openrouter import OpenRouterError
@@ -104,6 +105,7 @@ class ClinicalSession:
         self._annotations = {}
         self._saved_annotations = {}
         self._field_events = {}
+        self.trace = FieldTrace()
         self._key = ""
         self._temporary_key = False
         self.epoch = 0
@@ -312,6 +314,13 @@ class ClinicalSession:
                     if not self._closed and self.epoch == epoch:
                         message = ("資料載入已停止；未完成的來源不能視為沒有資料。" if kind == "load"
                                    else "生成已停止；以上內容不完整。") if cancellation.is_set() else self._safe_error(exc)
+                        if kind in {"load","search"}:
+                            failure=reason_for(exc)
+                            self.trace.add(kind, failure)
+                            if kind=="search":
+                                self.list_status="查詢中斷 ["+failure+"] "+HINTS[failure]
+                            elif failure in {"timeout","network","structure","identity"}:
+                                message=f"[{failure}] {HINTS[failure]}"
                         if kind in {"load","search","personal_build"}:
                             code=kind+"_failure"
                             self._field_events[code]=self._field_events.get(code,0)+1
@@ -396,6 +405,7 @@ class ClinicalSession:
         self._clear(patients=True)
         self._probe.clear()
         self._field_events.clear()
+        self.trace.clear()
         self._saved_annotations.clear()
         self._pin = pin
         self._attempts = 0
@@ -407,6 +417,8 @@ class ClinicalSession:
         self.settings.demo_mode = demo
         self._save()
         self.adapter = self._adapter_factory(demo)
+        if isinstance(self.adapter,VGHReadOnlyAdapter):
+            self.adapter.trace = self.trace
         adapter = self.adapter
         return self._job("login", lambda: adapter.login(username, password), lambda _: {})
 
@@ -417,6 +429,7 @@ class ClinicalSession:
         self.shift.cache = None
         self._probe.clear()
         self._field_events.clear()
+        self.trace.clear()
         self._saved_annotations.clear()
         if self._temporary_key:
             self._key=""
@@ -429,31 +442,60 @@ class ClinicalSession:
             raise UserError("請先登入；Demo 可直接登入。")
         doctor, ward = _text(body, "doctor_id", 200), _text(body, "ward", 200)
         histnos = [s for s in re.split(r"[\s,，;；]+", _text(body, "histnos", 3000)) if s]
-        if not self.settings.demo_mode and not (doctor.strip() or ward.strip() or histnos):
+        mine = body.get("mine") is True
+        doctor, ward = doctor.strip(), ward.strip()
+        if mine and (doctor or ward or histnos):
+            raise UserError("「我的病人」不接受其他查詢條件。")
+        mode = (
+            "mine"
+            if mine
+            else "chart"
+            if histnos
+            else "doctor"
+            if doctor
+            else "ward"
+            if ward
+            else "demo"
+        )
+        if not self.settings.demo_mode and not (mine or doctor or ward or histnos):
             raise UserError("請輸入醫師燈號、病房或指定病歷號。")
-        for key,entry in self._annotations.items():
-            person=self.patients[key]
+        for key, entry in self._annotations.items():
+            person = self.patients[key]
             if person.case_no and person.histno and person.ward and person.bed:
                 self._saved_annotations[self._annotation_key(person)] = entry
         self._clear(patients=True)
 
         def apply(result):
-            mode = "chart" if histnos else "doctor" if doctor else "ward" if ward else "demo"
-            self._probe[mode] = {"count":len(result.patients),"complete":bool(result.complete)}
+            self._probe[mode] = {"count": len(result.patients), "complete": bool(result.complete)}
             role = body.get("role")
-            if role in ("resident","attending") and doctor and not histnos:
-                self._probe[role] = {"count":len(result.patients),"complete":bool(result.complete)}
+            if role in ("resident", "attending") and doctor and not histnos:
+                self._probe[role] = {
+                    "count": len(result.patients),
+                    "complete": bool(result.complete),
+                }
             self.patients = {f"patient-{i}": p for i, p in enumerate(result.patients, 1)}
-            for k,person in self.patients.items():
-                ident=self._annotation_key(person)
+            for k, person in self.patients.items():
+                ident = self._annotation_key(person)
                 if ident in self._saved_annotations:
-                    self._annotations[k]=self._saved_annotations[ident]
-            self.list_status = f"{len(result.patients)} 人｜" + ("清單完整" if result.complete else "清單不完整")
+                    self._annotations[k] = self._saved_annotations[ident]
+            self.list_status = f"{len(result.patients)} 人｜" + (
+                "清單完整" if result.complete else "清單不完整"
+            )
             if result.warnings:
                 self.list_status += "｜" + "；".join(result.warnings)
             return {}
 
-        return self._job("search", lambda: self.adapter.search_patients(doctor_id=doctor, ward=ward, histnos=histnos or None), apply)
+        self._probe.pop(mode, None)
+        self.trace.add(mode, "begin")
+
+        def search():
+            if mine and not self.settings.demo_mode:
+                return self.adapter.search_my_patients()
+            kwargs = {"doctor_id": doctor, "ward": ward, "histnos": histnos or None}
+            if doctor and isinstance(self.adapter, VGHReadOnlyAdapter):
+                kwargs["exact_doctor"] = True
+            return self.adapter.search_patients(**kwargs)
+        return self._job("search",search,apply)
 
     @staticmethod
     def _annotation_key(person):
@@ -497,7 +539,9 @@ class ClinicalSession:
         self._save()
         patient = self.current_patient
 
+        self.trace.add("load","begin",has_case=int(bool(patient.case_no)))
         def apply(bundle):
+            self.trace.add("load","cancelled" if bundle.coverage.get("cancelled") else "ok",read=len(bundle.records),warnings=len(bundle.warnings),has_case=int(bool(bundle.patient.case_no)))
             if not bundle.records and bundle.coverage.get("cancelled"):
                 return {"partial": True}
             if bundle.patient.histno != patient.histno or (patient.case_no and bundle.patient.case_no != patient.case_no):
@@ -913,6 +957,7 @@ class ClinicalSession:
             self.shift.cache = None
             self._probe.clear()
             self._field_events.clear()
+            self.trace.clear()
             self._saved_annotations.clear()
             self._cancel.set()
             self._ai_cancel.set()
@@ -1037,9 +1082,10 @@ class ClinicalSession:
                 "version": __version__,
                 "demo": self.settings.demo_mode,
                 "searches": dict(self._probe),
+                "trace": self.trace.snapshot(),
                 "events":dict(self._field_events),
                 "adapter":{k:v for k,v in dict(getattr(self.adapter,"field_counts",{})).items()
-                    if re.fullmatch(r"(?:(?:doctor|ward|chart)_(?:queries|no_table|unparsed_rows|rows|no_rows)|context_(?:no_table|unparsed_rows|mismatch|confirmed)|report_(?:no_link|bad_link|unknown_date|out_of_window|candidates|failed|loaded)|weight_read|treatment_(?:read|no_detail))",k)
+                    if re.fullmatch(r"(?:(?:doctor|ward|chart|mine)_(?:queries|no_table|unparsed_rows|rows|no_rows)|context_(?:no_table|unparsed_rows|mismatch|confirmed)|report_(?:no_link|bad_link|unknown_date|out_of_window|candidates|failed|loaded)|weight_read|treatment_(?:read|no_detail))",k)
                     and type(v) is int and 0<=v<=10000000},
                 "roster_size": len(patients),
                 "ward_and_bed": sum(bool(p.ward and p.bed) for p in patients),

@@ -1,6 +1,6 @@
 # VGH on-site pilot checklist
 
-Use the [v0.10 shift field checklist](SHIFT_PILOT.md) for the terminal-free pilot and its safety limits.
+Use the [v0.11 shift field checklist](SHIFT_PILOT.md) for the terminal-free pilot and its safety limits.
 
 The repository maintainers do not have live hospital credentials. Complete this checklist with authorized synthetic/test patients before clinical use.
 

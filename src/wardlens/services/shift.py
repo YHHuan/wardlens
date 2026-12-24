@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 from wardlens.emr.base import IncompleteFetchError, InterfaceChangedError, LoginError
+from wardlens.emr.field import HINTS, SOURCES, ContextError, reason_for
 from wardlens.models import EMR_TIMEZONE, PatientBundle, PatientSummary
 from wardlens.security.deidentify import clean_clinical_headers
 from wardlens.services.clinical_brief import clinical_brief
@@ -48,8 +49,19 @@ def _culture(bundle):
 
 def summary(bundle, urgent=False):
     view = build_rounding_view(bundle, include_content=False)
-    brief = clinical_brief(bundle,collapse_saline=not urgent)
-    metrics, warnings = [], list(view["warnings"])+brief["warnings"]
+    brief = clinical_brief(bundle, collapse_saline=not urgent)
+    metrics, warnings = [], list(view["warnings"])
+    # Scope notes and display-only reminders are not failed fetches.
+    notices = list(brief["warnings"])
+    info_prefix = ("回溯報告已讀取", "近期卡只讀", "用藥先顯示前 12 行")
+    notices.extend(w for w in warnings if w.startswith(info_prefix))
+    warnings = [w for w in warnings if not w.startswith(info_prefix)]
+    coverage = bundle.coverage
+    failed = [SOURCES[k] for k in coverage.get("failed_sources", []) if k in SOURCES]
+    if coverage.get("report_failed") or coverage.get("report_skipped"):
+        failed.append("報告明細")
+    if failed:
+        warnings.insert(0, "未完整取得 " + "、".join(failed) + "。請展開下方原因並核對原系統。")
     warnings = [
         w
         for w in warnings
@@ -162,9 +174,10 @@ def summary(bundle, urgent=False):
         "time": now.isoformat(),
         "notes": notes,
         "warnings": [s[:180] for s in warnings[:8]],
+        "notices": [s[:220] for s in notices],
         "metrics": metrics[:18],
         "reports": [] if urgent else (brief["reports"][:4] or _culture(bundle)),
-        "procedures":brief["procedures"][:3],
+        "procedures": brief["procedures"][:3],
         "cached": False,
         "_extraction_counts": {
             "missing_panel_cells": sum(row["missing_count"] for row in rows),
@@ -333,22 +346,25 @@ class ShiftQueue:
                         else "other_error"
                     )
                     self.counts[reason] += 1
+                    code = "login" if expired else reason_for(exc)
+                    s.trace.add("urgent" if job.urgent else "card", code)
                     for item in self.jobs.values():
                         if item is job or (expired and item.status == "queued"):
                             item.status = "blocked"
                             item.bundle = None
-                            item.summary = {
-                                "warnings": [
-                                    "院內連線失效，請重新登入。"
-                                    if expired
-                                    else "未能核對本次住院或讀取資料，請確認轉床、住院序號與連線後重查。"
-                                ]
-                            }
+                            item.summary = {"reason": code, "warnings": [f"[{code}] {HINTS[code]}"]}
                             self.counts["blocked"] += 1
 
     def _fetch(self, j):
         s = self.session
         adapter = s.adapter
+        stage = "urgent" if j.urgent else "card"
+        s.trace.add(
+            stage,
+            "refresh" if j.refresh else "begin",
+            has_case=int(bool(j.patient.case_no)),
+            has_bed=int(bool(j.patient.bed and j.patient.ward)),
+        )
 
         def bind(patient):
             if (
@@ -357,7 +373,7 @@ class ShiftQueue:
                 or patient.location != j.patient.location
                 or (j.patient.case_no and patient.case_no != j.patient.case_no)
             ):
-                raise ValueError("Encounter mismatch")
+                raise ContextError("identity")
             s.patients[j.patient_id] = patient
             for other in self.jobs.values():
                 if other.patient_id == j.patient_id and not other.patient.case_no:
@@ -427,9 +443,10 @@ class ShiftQueue:
                     j.bundle = prev.bundle
                     j.summary = dict(prev.summary, cached=True)
                     j.status = prev.status
+                    s.trace.add("cache", "reused")
                     self.counts["reuse"] += 1
                     return
-                raise ValueError("Encounter changed")
+                raise ContextError("case_changed")
         bundle = adapter.fetch_shift(
             j.patient, urgent=j.urgent, on_vitals=publish, should_yield=interrupt
         )
@@ -444,11 +461,21 @@ class ShiftQueue:
                 j.retried = True
                 return
             self.counts["reads"] += 1
-            for key, number in result.pop("_extraction_counts", {}).items():
+            extraction = result.pop("_extraction_counts", {})
+            for key, number in extraction.items():
                 self.counts[key] += number
             j.bundle = bundle
             j.summary = result
             j.status = "partial" if result["warnings"] or not bundle.records else "complete"
+            s.trace.add(
+                stage,
+                "partial" if j.status == "partial" else "ok",
+                conflicts=extraction.get("latest_conflicts"),
+                missing=extraction.get("missing_panel_cells"),
+                warnings=len(result["warnings"]),
+                read=len(bundle.records),
+                requests=bundle.coverage.get("requests"),
+            )
             if j.status == "partial":
                 self.counts["partial"] += 1
             if self.cache and not s.settings.demo_mode and not j.urgent:

@@ -14,7 +14,7 @@
   const identity = patient => [
     patient.name || "姓名未提供",
     patient.histno ? "病歷末 " + patient.histno.slice(-4) : "病歷號未提供",
-    patient.case_no ? "住院末 " + patient.case_no.slice(-4) : "住院序號待核",
+    patient.case_no ? "住院末 " + patient.case_no.slice(-4) : "清單未列住院序號",
   ].join(" · ");
 
   // A bare numeric bed is usable only if unique within the selected scope.
@@ -355,7 +355,12 @@
     }
     if (pending(job)) content.push(node("p", job.status === "queued" ? "等候前一床讀取完成。" : "正在核對與讀取近期資料…", "sh-busy"));
     if (job.status === "cancelled") content.push(node("p", "本次擷取已停止，資料可能不完整。", "sh-alert"));
-    if (job.status === "blocked") content.push(node("p", "已暫停這一床，請核對最新名單與本次住院。", "sh-alert"));
+    if (data.notices?.length) {
+      const notes=node("details",null,"sh-info");
+      notes.append(node("summary","查詢範圍與提醒"));
+      for (const text of data.notices) notes.append(node("p",text));
+      content.push(notes);
+    }
     if (job.status === "partial" && !(data.warnings || []).length) content.push(node("p", "部分資料未取得，請核對原始紀錄。", "sh-alert"));
     if (showing) {
       const rows = node("div", null, "sh-metrics");
@@ -407,7 +412,15 @@
           if (await card.request("shift_open")) board.bridge.tab("emergency");
         }, "quiet"));
       }
-      buttons.append(button("重新讀取", () => enqueue(board, [p.id], job.urgent, true), "quiet"));
+      if (job.status !== "blocked" || !data.reason || ["timeout","network","other"].includes(data.reason)) {
+        buttons.append(button("重新讀取", () => enqueue(board, [p.id], job.urgent, true), "quiet"));
+      }
+      if (["blocked","partial"].includes(job.status)) {
+        buttons.append(button("查看診斷", () => {
+          board.bridge.tab("browser");
+          document.getElementById("field-run").click();
+        }, "quiet"));
+      }
     }
     content.push(buttons);
     card.root.dataset.status = job.status;

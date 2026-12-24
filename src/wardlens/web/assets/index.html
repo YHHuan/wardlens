@@ -65,19 +65,21 @@
           <h2>病人清單</h2>
           <div class="search-switch">
             <select id="search-by" aria-label="查詢方式" data-idle>
-              <option value="doctor">醫師燈號</option><option value="ward">病房</option><option value="chart">病歷號</option>
+              <option value="doctor">醫師燈號</option><option value="mine">我的病人</option><option value="ward">病房</option><option value="chart">病歷號</option>
             </select>
-            <input id="doctor-id" aria-label="醫師燈號" placeholder="四位數燈號" autocomplete="off" data-idle>
+            <input id="doctor-id" aria-label="醫師燈號" placeholder="燈號或完整代碼" autocomplete="off" data-idle>
             <input id="ward" aria-label="病房" placeholder="病房代號" autocomplete="off" data-idle hidden>
             <textarea id="histnos" aria-label="病歷號" rows="2" placeholder="用空格或逗號分隔" autocomplete="off" data-idle hidden></textarea>
           </div>
+          <small class="lookup-hint" id="lookup-hint">保留前後英文字母，請照院內查詢欄輸入。</small>
           <details class="compact"><summary>記住查詢偏好</summary>
             <p>只儲存燈號和病房，病歷號不儲存。</p>
             <button id="save-defaults" type="button">記住目前欄位</button><button id="forget-defaults" type="button">清除</button>
           </details>
           <button id="search-button" type="submit" class="full-width" data-idle>載入病人清單</button>
         </form>
-        <p class="list-status" id="list-status">尚未載入清單</p>
+        <p class="list-status" id="list-status" role="status">尚未載入清單</p>
+        <button class="quiet" type="button" id="search-debug" hidden>查看查詢診斷</button>
         <label class="sr-only" for="patient-filter">篩選已載入病人</label>
         <input id="patient-filter" class="filter-input" placeholder="篩選姓名、床位或病歷號" autocomplete="off" spellcheck="false">
         <div id="patient-list" class="patient-list" role="list" aria-label="病人"></div>
@@ -170,11 +172,13 @@
         </section>
         <section id="tab-browser" class="tab-panel" hidden>
           <section class="brief-section">
-          <h2>本班驗收 · 免終端機</h2>
-          <p>先以 Demo 練習。院內請用授權測試名單，分開查燈號、病房和病歷號，再用同一份名單測試下列項目。</p>
-          <ol><li>核對病房、床號與住院，勾選 1–3 床整理。</li><li>插入急查，核對時間與缺漏。再選同床測試重用。</li><li>加入待辦，暫離鎖定再解鎖。點開單床核對原文，視需要選 2 年。</li></ol>
-          <p>報告只含版本、旗標和數量，不含病人欄位或文字。本班保留各查詢類型和讀取失敗統計。重新查詢會清空卡片、待辦與該批來源統計。</p>
-          <div class="button-row"><button id="field-run" type="button">查看本班檢測</button><button id="field-save" type="button">下載匿名檢測 JSON</button></div>
+          <h2>本班診斷 · 免終端機</h2>
+          <p>同一次登入只需下載一份。整理失敗時免重試，直接從這裡查看原因。</p>
+          <ol><li>依院內原系統的格式查「醫師燈號」。接著可單獨查「我的病人」。</li><li>用病房或病歷號找一床，核對身分後整理。可再選一床成功的作對照。</li><li>登出前下載診斷檔。先檢查內容，只在院方允許時分享。</li></ol>
+          <p>只在本機記錄最近 160 個步驟的代碼、數量及旗標。沒有燈號、病人資料、網頁原文或網址。換名單會保留步驟，卡片統計只看目前這批。登出或重新登入後清除。</p>
+          <div class="button-row"><button id="field-run" type="button">查看本班檢測</button><button id="field-save" type="button">下載診斷檔 JSON</button></div>
+          <p id="field-feedback" role="status"></p>
+          <div class="field-steps" id="field-steps"></div>
           <pre id="field-result" class="diagnostic-report">尚未檢測</pre>
           </section>
           <div class="section-heading"><div><h2>瀏覽器相容性測試</h2><p class="muted">測試 Edge、中文、18 列表格與動態更新，不登入醫院或讀取病歷。</p></div></div>

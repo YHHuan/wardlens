@@ -100,6 +100,8 @@ EVENTS = set(HINTS) | {
     "separate_form",
     "ward_recheck",
     "bed_padding",
+    "bed_unstructured",
+    "encounter_only",
     "bed_compact",
     "location_conflict",
     "ward_result",

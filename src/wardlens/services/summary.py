@@ -64,7 +64,7 @@ def recent_reports(bundle: PatientBundle, maximum: int = 8) -> list[str]:
 def render_bundle_overview(bundle: PatientBundle) -> str:
     patient = bundle.patient
     lines = [
-        f"{patient.location or '床位未辨識'}｜{patient.name or patient.safe_label}｜{patient.histno}",
+        f"{patient.display_location or '床位未辨識'}｜{patient.name or patient.safe_label}｜{patient.histno}",
         f"資料截止：{bundle.fetched_at.astimezone().strftime('%Y-%m-%d %H:%M:%S %Z')}",
         f"已取得來源：{len(bundle.records)}",
         "",

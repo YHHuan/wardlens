@@ -655,3 +655,101 @@ def test_padding_never_bypasses_case_or_ward_conflict(located):
         for e in located.trace.snapshot()["events"]
     )
     assert all(action == "findPatient" for action, _ in located.session.calls)
+
+
+@pytest.mark.parametrize("text", ["備註：待確認", "08 (註記)", "A12-08*", "/"])
+@pytest.mark.parametrize("known", [False, True])
+def test_person_read_uses_unique_encounter_not_free_text_bed(located, text, known):
+    located.session.chart = replace(PATIENT, ward="", bed=text, case_no="")
+    selected = PATIENT if known else replace(PATIENT, case_no="")
+    bundle = located.fetch_patient_bundle(selected)
+    assert bundle.records and bundle.patient.encounter_only
+    assert bundle.patient.case_no == PATIENT.case_no
+    assert bundle.patient.display_location == "床位未核對"
+    assert PATIENT.location in bundle.patient.redaction_terms()
+    assert bundle.patient.export_location == ("", "床位未核對")
+    assert any("床位未核對" in m for m in bundle.warnings)
+    calls = located.session.calls
+    assert [a for a, _ in calls[:3]] == ["findPatient", "findEmr", "findPbv"]
+    assert sum(a == "findPatient" for a, _ in calls) == 1
+    events = located.trace.snapshot()["events"]
+    assert [e["event"] for e in events[:4]] == [
+        "bed_unstructured",
+        "selected_unique",
+        "encounter_only",
+        "ok",
+    ]
+    assert not any(
+        t in str(events)
+        for t in (PATIENT.ward, PATIENT.histno, PATIENT.case_no, PATIENT.name, "註記")
+    )
+
+
+@pytest.mark.parametrize(
+    "change,reason",
+    [
+        ("other_chart", "no_match"),
+        ("name", "name_changed"),
+        ("multiple", "case_multiple"),
+        ("missing", "case_missing"),
+        ("changed", "case_changed"),
+        ("closed", "case_closed"),
+        ("header", "identity"),
+        ("selector", "identity"),
+    ],
+)
+def test_free_text_bed_never_authorizes_clinical_reads_on_its_own(
+    located, change, reason, monkeypatch
+):
+    from wardlens.emr.field import reason_for
+
+    h = located.session
+    h.chart = replace(PATIENT, ward="", bed="未提供（註）", case_no="")
+    selected = replace(PATIENT, case_no="")
+    if change == "other_chart":
+        h.chart = replace(h.chart, histno="90000124")
+    elif change == "name":
+        h.chart = replace(h.chart, name="測試乙")
+    elif change == "multiple":
+        h.options = [PATIENT.case_no, "OLD0002"]
+    elif change == "missing":
+        h.options = []
+    elif change == "changed":
+        selected = PATIENT
+        h.options = ["OLD0002"]
+    elif change == "closed":
+        set_selector(located, monkeypatch, '<option value="?caseno=OLD0002">已出院</option>')
+    elif change == "header":
+        h.context_header = "病歷號：90000124"
+    elif change == "selector":
+        h.options = [PATIENT.case_no + "&histno=90000124"]
+    with pytest.raises((IncompleteFetchError, InterfaceChangedError)) as exc:
+        located.fetch_patient_bundle(selected)
+    assert reason_for(exc.value) == reason
+    assert all(a in ("findPatient", "findEmr", "findPbv") for a, _ in h.calls)
+    assert all(e["event"] != "encounter_only" for e in located.trace.snapshot()["events"])
+
+
+@pytest.mark.parametrize("mode", ["card", "urgent", "cache"])
+def test_bed_workflows_require_independent_current_ward_even_after_person_read(located, mode):
+    from wardlens.emr.field import ContextError
+
+    h = located.session
+    h.chart = replace(PATIENT, ward="", bed="備註：未核對", case_no="")
+    person = located.fetch_patient_bundle(replace(PATIENT, case_no="")).patient
+    assert person.encounter_only
+
+    def verify():
+        if mode == "cache":
+            return located.validate_shift(person)
+        return located.fetch_shift(person, urgent=mode == "urgent").patient
+
+    h.calls.clear()
+    assert not verify().encounter_only
+    assert h.calls[1][1]["wd"] == [PATIENT.ward]
+    h.calls.clear()
+    h.ward = [replace(PATIENT, bed="09")]
+    with pytest.raises(ContextError) as e:
+        verify()
+    assert e.value.reason == "transfer"
+    assert [a for a, _ in h.calls] == ["findPatient", "findPatient"]

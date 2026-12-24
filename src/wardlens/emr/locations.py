@@ -68,3 +68,13 @@ def chart_bed_format(selected: PatientSummary, chart: PatientSummary) -> str:
     ):
         return "bed_compact"
     return ""
+
+
+def unstructured_chart_bed(chart: PatientSummary) -> bool:
+    """A free-text bed without ward or stay is not a structured location.
+
+    Never guess a bed or an admission from digits embedded in this text.
+    Structured ward/bed rows, compact codes and labeled stay rows retain
+    the existing location comparison.
+    """
+    return bool(not chart.ward and not chart.case_no and re.search(r"[^A-Z0-9]", chart.bed))

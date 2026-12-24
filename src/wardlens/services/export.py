@@ -94,18 +94,18 @@ def _document_xml(
         _append_cell(header, value, bold=True)
 
     for patient in patients:
+        bundle = bundles.get(patient.local_key)
         row = ET.SubElement(table, _w("tr"))
         identity = "\n".join(
             value
             for value in (
-                patient.location,
+                (bundle.patient if bundle else patient).display_location,
                 patient.name,
                 f"MRN {patient.histno}",
                 " ".join(part for part in (patient.age, patient.sex) if part),
             )
             if value
         )
-        bundle = bundles.get(patient.local_key)
         if bundle is None:
             todo = "尚未載入；不可解讀為無待辦。"
             reports = "尚未載入；不可解讀為無新報告。"
@@ -209,8 +209,7 @@ def export_patient_list_csv(patients: list[PatientSummary], path: Path) -> Path:
         for patient in patients:
             writer.writerow(
                 [
-                    patient.ward,
-                    patient.bed,
+                    *patient.export_location,
                     patient.name,
                     patient.histno,
                     patient.age,

@@ -141,7 +141,8 @@ class ClinicalSession:
 
     def _patient_view(self, key: str, patient: PatientSummary) -> dict:
         entry=self._annotations.get(key,{})
-        return {"id": key, "name": patient.name,"pinned":entry.get("pinned",False),"has_note":bool(entry.get("note")), "location": patient.location,
+        return {"id": key, "name": patient.name,"pinned":entry.get("pinned",False),"has_note":bool(entry.get("note")), "location": patient.display_location,
+                "encounter_only": patient.encounter_only,
                 "ward":patient.ward,"bed":patient.bed,"case_no":patient.case_no,
                 "histno": patient.histno, "age": patient.age, "sex": patient.sex,
                 "loaded": patient.local_key in self.bundles}
@@ -980,7 +981,7 @@ class ClinicalSession:
             for p in patients:
                 # Prevent spreadsheet formula execution in an explicit local export.
                 writer.writerow(["'" + x if x.startswith(("=", "+", "-", "@", "\t", "\r")) else x
-                                 for x in (p.ward, p.bed, p.name, p.histno, p.age, p.sex, p.case_no)])
+                                 for x in (*p.export_location, p.name, p.histno, p.age, p.sex, p.case_no)])
             data = stream.getvalue().encode("utf-8-sig")
             mime = "text/csv;charset=utf-8"
         else:

@@ -541,3 +541,29 @@ def test_location_conflict_shortcut_is_bound_to_current_selection_and_only_searc
     assert "請對照原系統" in session.list_status
     with pytest.raises(UserError):
         session.action("search", query)
+
+
+def test_encounter_only_view_and_exports_do_not_assert_roster_bed(session, monkeypatch):
+    from dataclasses import replace
+
+    choose_demo(session)
+    original = session.current_patient
+    verified = replace(original, case_no=original.case_no or "TESTCASE", encounter_only=True)
+    bundle = PatientBundle(verified, fetched_at=datetime.now(UTC))
+    monkeypatch.setattr(session.adapter, "fetch_patient_bundle", lambda patient: bundle)
+    session.action("load", {"epoch": session.epoch, "months": 3})
+    finish(session)
+    state = session.state()
+    assert not state["location_unverified"] and state["selected"]["encounter_only"]
+    assert state["selected"]["location"] == "床位未核對"
+    assert state["patients"][0]["location"] == "床位未核對"
+    for kind in ("csv", "docx"):
+        result = session.action("export", {"confirm": True, "kind": kind})
+        content = base64.b64decode(result["data_base64"])
+        if kind == "docx":
+            with zipfile.ZipFile(io.BytesIO(content)) as archive:
+                content = archive.read("word/document.xml")
+        assert "床位未核對" in content.decode("utf-8-sig")
+        assert original.location not in content.decode("utf-8-sig")
+    session.action("select", {"epoch": session.epoch, "patient_id": "patient-1"})
+    assert session.state()["selected"]["encounter_only"]

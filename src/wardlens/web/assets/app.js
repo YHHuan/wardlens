@@ -839,8 +839,9 @@
     else setText("selected-patient", "選取病人，開始整理");
     const minutes = state.snapshot_age_minutes;
     setText("snapshot", minutes == null ? "尚未載入這位病人的資料；可直接輸入病況提問" : "資料擷取於 " + minutes + " 分鐘前 · 生命徵象以實際量測時間為準");
+    if (state.selected?.encounter_only) setText("snapshot","病歷號與住院序號已核對 · 床位請查原系統 · " + $("snapshot").textContent);
     if (state.location_unverified) setText("snapshot","床位尚未核對，舊資料已停用。保留的草稿請勿作為本次住院資料。");
-    $("snapshot").className = state.location_unverified || (minutes != null && minutes >= 15) ? "muted warning" : "muted";
+    $("snapshot").className = state.location_unverified || state.selected?.encounter_only || (minutes != null && minutes >= 15) ? "muted warning" : "muted";
     renderProfiles(state.profiles || []);
     for (const key of Object.keys(workspaces)) {
       const ticket = transformedDrafts.get(key), workspace = workspaces[key];
@@ -1066,6 +1067,7 @@
   const outcomes={row_layout:"清單欄位統計",form_layout:"查詢欄位統計",separate_form:"使用獨立燈號表單",begin:"開始",ok:"已讀取",partial:"有缺漏或需核對",no_table:"找不到表格",no_match:"無相符病歷",
     unparsed:"有未辨識列",form_only:"只辨識到查詢欄",empty_rows:"表格未讀到資料列",no_results:"無可核對結果",
     case_format:"住院選單格式未辨識",case_missing:"選單缺序號",case_closed:"只有已結束的住院",case_multiple:"無法唯一辨識本次住院",
+    bed_unstructured:"病歷號複查未提供可核對的床位",encounter_only:"已依病歷號與住院序號載入，床位未核對",
     bed_padding:"床號前導零不同",bed_compact:"病房與床號連寫",location_conflict:"床位資料不一致",
     ward_recheck:"正在比對最新病房清單",ward_result:"已比對病歷號與床位",ward_confirmed:"最新病房床位與住院序號已核對",
     ward_incomplete:"最新病房清單不完整",ward_absent:"最新病房清單無此病人",ward_ambiguous:"病歷或床位重複",ward_no_case:"病房清單缺住院序號",ward_scope:"無法核對原病房",

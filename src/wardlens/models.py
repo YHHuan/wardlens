@@ -30,6 +30,17 @@ class PatientSummary:
     sex: str = ""
     case_no: str = ""
     raw_columns: tuple[str, ...] = ()
+    # Verification scope of a read, not part of the patient's identity.
+    # Keep the original list location for redaction and a later independent bed check.
+    encounter_only: bool = field(default=False, compare=False)
+
+    @property
+    def display_location(self) -> str:
+        return "床位未核對" if self.encounter_only else self.location
+
+    @property
+    def export_location(self) -> tuple[str, str]:
+        return ("", "床位未核對") if self.encounter_only else (self.ward, self.bed)
 
     @property
     def local_key(self) -> str:

@@ -24,7 +24,7 @@ from wardlens.emr.base import (
     RequestBudgetExceeded,
 )
 from wardlens.emr.field import SOURCES, ContextError, FieldTrace, IdentityMismatch, reason_for
-from wardlens.emr.locations import bed_key, chart_bed_format
+from wardlens.emr.locations import bed_key, chart_bed_format, unstructured_chart_bed
 from wardlens.emr.parsers import (
     MissingRosterTable,
     PatientListParser,
@@ -635,6 +635,10 @@ class VGHReadOnlyAdapter:
                 patient = self._enter_patient_context(patient, budget) or patient
             case_no = patient.case_no
             bundle.patient = patient
+            if patient.encounter_only:
+                bundle.warnings.append(
+                    "已依病歷號與住院序號載入。床位未核對，請以院內最新清單為準。"
+                )
             if history_year is not None and history_year not in self._lab_years:
                 # Revalidate the actual period selector in this patient's context.
                 # Do not include the menu probe's recent observations in the annual results.
@@ -1777,9 +1781,17 @@ class VGHReadOnlyAdapter:
             )
             raise ContextError(reason)
         current = matches[0]
+        # A single-person read is keyed by exact chart and encounter. A
+        # chart search can return a descriptive bed cell without either
+        # ward or encounter. It cannot prove a transfer or a bed assignment.
+        unstructured = unstructured_chart_bed(current)
+        encounter_only = unstructured and not shift
+        if unstructured:
+            self.trace.add("context", "bed_unstructured")
+            current = replace(current, bed="")
         try:
             formatting = self._check_context_fields(patient, current)
-            if (
+            if not encounter_only and (
                 formatting
                 or (patient.ward and not current.ward)
                 or (patient.bed and not current.bed)
@@ -1805,12 +1817,15 @@ class VGHReadOnlyAdapter:
         if patient.case_no and patient.case_no != case_no:
             self.field_counts["context_mismatch"] += 1
             raise ContextError("case_changed" if case_no else selector_reason)
-        if not case_no and shift:
+        if not case_no and (shift or encounter_only):
             self.field_counts["context_mismatch"] += 1
             raise ContextError(selector_reason)
         if case_no and not patient.case_no:
             patient = replace(patient, case_no=case_no)
             self._assert_identity(soup, context.url, patient)
+        patient = replace(patient, encounter_only=encounter_only)
+        if encounter_only:
+            self.trace.add("context", "encounter_only", has_case=1)
         self._observe_lab_categories(soup, context.url, patient)
         self.field_counts["context_confirmed"] += 1
         self.trace.add("context", "ok", has_case=int(bool(patient.case_no)))

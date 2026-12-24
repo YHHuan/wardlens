@@ -145,6 +145,7 @@ class VGHReadOnlyAdapter:
             cancel_event,
         )
         self._parser = PatientListParser()
+        self._doctor_fields = None
         self.trace = FieldTrace()
         # Fixed names and counters only. No response content, identifiers or URL.
         self.field_counts = dict.fromkeys(
@@ -256,7 +257,9 @@ class VGHReadOnlyAdapter:
             )
             if self._looks_like_login(probe.text, probe.url):
                 raise LoginError("登入後仍被導回登入頁，可能需要院內 SSO 更新。")
-            if BeautifulSoup(probe.text, "html.parser").find(id="patlist") is None:
+            landing = BeautifulSoup(probe.text, "html.parser")
+            self._observe_lookup_form(landing, probe.url)
+            if landing.find(id="patlist") is None:
                 raise LoginError("登入後的病人清單 probe 缺少預期結構，已拒絕建立 session。")
             self._logged_in = True
         except LoginError:
@@ -270,6 +273,7 @@ class VGHReadOnlyAdapter:
 
     def logout(self) -> None:
         self._logged_in = False
+        self._doctor_fields = None
         self.field_counts = dict.fromkeys(self.field_counts, 0)
         try:
             self.session.cookies.clear()
@@ -329,6 +333,71 @@ class VGHReadOnlyAdapter:
         self._require_login()
         return self._search_query(mine=True)
 
+    def _observe_lookup_form(self, soup, page_url):
+        """Use only explicit, same-endpoint GET forms. Never replay page values."""
+        controls = soup.find_all(["input", "select", "textarea"], attrs={"name": True})
+
+        def fields(key):
+            return [
+                n
+                for n in controls
+                if str(n["name"]).casefold() == key
+                and str(n.get("type", "")).lower() not in {"hidden", "checkbox", "radio", "submit"}
+                and not n.has_attr("disabled")
+            ]
+
+        doctor = fields("drid")
+        chart = fields("histno")
+        if not doctor and not chart:
+            return
+        form = doctor[0].find_parent("form") if len(doctor) == 1 else None
+        chart_form = chart[0].find_parent("form") if len(chart) == 1 else None
+        same = form is not None and form is chart_form
+        separate = form is not None and chart_form is not None and not same
+        different_rows = int(
+            len(doctor) == len(chart) == 1
+            and doctor[0].find_parent("tr") is not None
+            and chart[0].find_parent("tr") is not None
+            and doctor[0].find_parent("tr") is not chart[0].find_parent("tr")
+        )
+        self.trace.add(
+            "doctor",
+            "form_layout",
+            forms=len(soup.find_all("form")),
+            doctor_controls=len(doctor),
+            chart_controls=len(chart),
+            same_form=int(same),
+            separate_forms=int(separate),
+            different_rows=different_rows,
+        )
+        if not doctor:
+            return
+        self._doctor_fields = None
+        if not separate or str(form.get("method", "get")).lower() != "get":
+            return
+        target = urljoin(page_url, form.get("action") or page_url)
+        if target.split("?", 1)[0] != self.qemr or "#" in target:
+            return
+        names = {
+            str(n.get("name", "")).casefold()
+            for n in form.find_all(["input", "select", "textarea", "button"])
+            if not n.has_attr("disabled")
+        }
+        # Only reproduce a form dedicated to clinician lookup with known
+        # controls. No alternate endpoints, field guesses, or hidden values.
+        if not names <= {"", "action", "drid", "wd"}:
+            return
+        query = parse_qsl(urlparse(target).query, keep_blank_values=True)
+        if any(k.lower() != "action" for k, _ in query):
+            return
+        actions = [v for k, v in query] + [
+            str(n.get("value", ""))
+            for n in form.find_all("input", attrs={"name": re.compile("^action$", re.I)})
+        ]
+        if not actions or any(x.casefold() != "findpatient" for x in actions):
+            return
+        self._doctor_fields = names
+
     def _roster_url(self, *, doctor_id: str = "", ward: str = "", histno: str = "") -> str:
         params = {
             "action": "findPatient",
@@ -344,6 +413,9 @@ class VGHReadOnlyAdapter:
             "other": "0",
             "nametype": "",
         }
+        if doctor_id and not ward and not histno and self._doctor_fields:
+            params = {k: v for k, v in params.items() if k == "action" or k in self._doctor_fields}
+            self.trace.add("doctor", "separate_form")
         return f"{self.qemr}?{urlencode(params)}"
 
     def _search_query(
@@ -382,6 +454,8 @@ class VGHReadOnlyAdapter:
                 break
             seen_urls.add(current_url)
             page = self._get(current_url)
+            if pages == 0 and mode in {"mine", "doctor"}:
+                self._observe_lookup_form(BeautifulSoup(page.text, "html.parser"), page.url)
             try:
                 parsed = self._parser.parse(page.text, page.url)
             except InterfaceChangedError as exc:
@@ -396,15 +470,18 @@ class VGHReadOnlyAdapter:
                 )
                 self.trace.add(mode, event, **shape)
                 raise
+            if parsed.row_counts and (mode in {"doctor", "mine"} or parsed.warnings):
+                self.trace.add(mode, "row_layout", **parsed.row_counts)
+            skipped = parsed.row_counts.get("skipped", len(parsed.warnings))
             if not parsed.patients or parsed.warnings:
                 self.trace.add(
                     mode,
                     "unparsed" if parsed.warnings else "empty_rows",
                     rows=len(parsed.patients),
-                    skipped=len(parsed.warnings),
+                    skipped=skipped,
                     **self._roster_shape(page.text),
                 )
-            self.field_counts[f"{mode}_unparsed_rows"] += len(parsed.warnings)
+            self.field_counts[f"{mode}_unparsed_rows"] += skipped
             pages += 1
             if parsed.fingerprint in seen_fingerprints:
                 warnings.append("偵測到重複頁面內容，清單可能未完整。")
@@ -447,9 +524,7 @@ class VGHReadOnlyAdapter:
             complete = False
             self.field_counts[f"{mode}_no_rows"] += 1
             if warnings or declared_total:
-                warnings.insert(
-                    0, "院內有回應，但無法核對清單欄位。請用病歷號單獨查詢，並查看院內測試。"
-                )
+                warnings.append("請改用病房或病歷號核對，並下載診斷檔。")
             elif doctor_id:
                 warnings.append(
                     "燈號查詢未讀到病人。請比對院內原系統的輸入格式，或另選「我的病人」。"
@@ -1567,7 +1642,11 @@ class VGHReadOnlyAdapter:
                 self.field_counts["context_no_table"] += 1
                 self.trace.add("context", "no_table", **self._roster_shape(search.text))
                 raise ContextError("no_table") from exc
-        self.field_counts["context_unparsed_rows"] += len(roster.warnings)
+        self.field_counts["context_unparsed_rows"] += roster.row_counts.get(
+            "skipped", len(roster.warnings)
+        )
+        if roster.warnings:
+            self.trace.add("context", "row_layout", **roster.row_counts)
         matches = [p for p in roster.patients if p.histno == patient.histno]
         if (
             len(matches) != 1
@@ -1594,7 +1673,7 @@ class VGHReadOnlyAdapter:
                 reason,
                 matches=len(matches),
                 rows=len(roster.patients),
-                skipped=len(roster.warnings),
+                skipped=roster.row_counts.get("skipped", len(roster.warnings)),
                 declared=roster.declared_total,
             )
             raise ContextError(reason)

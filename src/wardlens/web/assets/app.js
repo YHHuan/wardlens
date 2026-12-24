@@ -1059,7 +1059,7 @@
     load:"單床載入",card:"選床整理",urgent:"急查",search:"清單查詢",cache:"快照",report:"報告明細",report_index:"報告索引",
     profile:"基本資料",vital_signs:"生命徵象",weight:"體重",treatment:"治療處置",medication:"用藥",lab_cbc:"血球",
     lab_chemistry:"生化",lab_dchm:"一般生化",lab_durin:"尿液常規",lab_other:"其他檢驗",admission_note:"入院病歷",progress_note:"病程"};
-  const outcomes={begin:"開始",ok:"已讀取",partial:"有缺漏或需核對",no_table:"找不到表格",no_match:"無相符病歷",
+  const outcomes={row_layout:"清單欄位統計",form_layout:"查詢欄位統計",separate_form:"使用獨立燈號表單",begin:"開始",ok:"已讀取",partial:"有缺漏或需核對",no_table:"找不到表格",no_match:"無相符病歷",
     unparsed:"有未辨識列",form_only:"只辨識到查詢欄",empty_rows:"表格未讀到資料列",no_results:"無可核對結果",
     case_format:"住院選單格式未辨識",case_missing:"選單缺序號",case_closed:"只有已結束的住院",case_multiple:"無法唯一辨識本次住院",
     case_changed:"住院序號不符",identity:"身分不符",transfer:"床位變更",location_missing:"床位資料不足",name_changed:"姓名不符",
@@ -1077,7 +1077,10 @@
     const steps=events.filter(item=>!["begin","digits","prefix","suffix","other_format"].includes(item.event)).slice(-12).reverse();
     for (const item of steps) {
       const row=element("div",null,"field-step");
-      row.append(element("strong",stageNames[item.stage]||item.stage),element("span",outcomes[item.event]||item.event),element("code",item.event));
+      let detail=outcomes[item.event]||item.event;
+      if(item.event==="form_layout") detail=item.separate_forms?"燈號與病歷號分屬兩表單":item.same_form?(item.different_rows?"同一表單、分行輸入":"共用查詢表單"):"未能比對兩欄";
+      if(item.event==="row_layout") detail=item.skipped?"已略過 "+item.skipped+" 列，請核對清單":"已檢查清單欄位";
+      row.append(element("strong",stageNames[item.stage]||item.stage),element("span",detail),element("code",item.event));
       $("field-steps").append(row);
     }
     setText("field-result",text);

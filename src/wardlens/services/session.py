@@ -478,11 +478,11 @@ class ClinicalSession:
                 ident = self._annotation_key(person)
                 if ident in self._saved_annotations:
                     self._annotations[k] = self._saved_annotations[ident]
-            self.list_status = f"{len(result.patients)} 人｜" + (
-                "清單完整" if result.complete else "清單不完整"
-            )
+            count = f"{len(result.patients)} 人｜" if result.patients or result.complete else ""
+            self.list_status = count + ("清單完整" if result.complete else "清單不完整")
             if result.warnings:
-                self.list_status += "｜" + "；".join(result.warnings)
+                distinct = list(dict.fromkeys(w.rstrip("。；") for w in result.warnings))
+                self.list_status += "｜" + "；".join(distinct[:3]) + "。"
             return {}
 
         self._probe.pop(mode, None)

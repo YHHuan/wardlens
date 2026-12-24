@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from hashlib import sha256
 from urllib.parse import parse_qsl, urljoin, urlparse
@@ -63,6 +64,7 @@ class ParsedPatientPage:
     declared_total: int | None
     fingerprint: str
     warnings: list[str] = field(default_factory=list)
+    row_counts: dict[str, int] = field(default_factory=dict)
 
 
 class MissingRosterTable(InterfaceChangedError):
@@ -71,7 +73,23 @@ class MissingRosterTable(InterfaceChangedError):
 
 class PatientListParser:
     _histno_keys = ("histno", "hisid", "phistnum", "adistno", "chartno", "mrn")
-    _chart_headers = ("病歷號", "病歷號碼", "病歷編號", "病歷", "histno", "chartno", "mrn")
+    _chart_headers = (
+        "病歷號",
+        "病歷號碼",
+        "病歷編號",
+        "病歷",
+        "病患病歷號",
+        "病人病歷號",
+        "病歷號數",
+        "病歷號碼mrn",
+        "病歷號(mrn)",
+        "histno",
+        "chartno",
+        "mrn",
+        "病歷no",
+        "病歷號no",
+        "病歷號碼(histno)",
+    )
     _name_headers = ("病人姓名", "患者姓名", "姓名", "patientname", "name")
 
     def parse(self, html: str, page_url: str) -> ParsedPatientPage:
@@ -83,7 +101,17 @@ class PatientListParser:
         # accept a header from the same table, never concatenate nested tables.
         rows = [r for r in table.find_all("tr") if r.find_parent("table") is table]
         header_row, header_map = self._headers(rows)
-        header_width = len(header_row.find_all(["td", "th"], recursive=False)) if header_row else 0
+        header_width = max(header_map.values(), default=-1) + 1
+        counts = Counter()
+        counts["header_width"] = header_width
+        counts["chart_header"] = int(bool(set(header_map).intersection(self._chart_headers)))
+        counts["doctor_header"] = int(
+            bool(
+                set(header_map).intersection(
+                    {"醫師姓名", "醫師燈號", "燈號", "醫師代碼", "醫師代號"}
+                )
+            )
+        )
         patients: list[PatientSummary] = []
         warnings: list[str] = []
 
@@ -96,17 +124,34 @@ class PatientListParser:
             ]
             if not cells or not any(cells):
                 continue
+            if header_width and len(cells) != header_width:
+                counts["width_mismatch"] += 1
             if header_width and len(cells) == header_width + 1:
+                counts["extra_cell"] += 1
                 lead = row.find(["td", "th"], recursive=False)
-                if (
-                    not cells[0]
-                    and lead
-                    and lead.find("input", type=re.compile(r"^(?:checkbox|radio)$", re.I))
-                ):
+                # Some rosters prepend a selector or row number without a th.
+                # For a nonempty first cell require independent corroboration.
+                if not cells[0] and lead and not lead.find("table"):
                     cells = cells[1:]
-            histno, case_no = self._ids_from_row(row, cells, header_map)
+                elif re.fullmatch(r"[0-9]{1,4}[.、]?", cells[0]):
+                    embedded, _ = self._ids_from_row(row, [], {}, Counter())
+                    shifted = self._exact(cells[1:], header_map, self._chart_headers)
+                    if embedded and embedded == shifted:
+                        cells = cells[1:]
+            if header_width and len(cells) == header_width - 1:
+                counts["missing_cell"] += 1
+                if any(header_map.get(key) == 0 for key in ("選取", "選擇", "勾選", "操作")):
+                    cells.insert(0, "")
+                elif header_map.get("") == 0:
+                    embedded, _ = self._ids_from_row(row, [], {}, Counter())
+                    shifted = self._exact(["", *cells], header_map, self._chart_headers)
+                    if embedded and embedded == shifted:
+                        cells.insert(0, "")
+            if header_width and len(cells) != header_width:
+                counts["unaligned"] += 1
+                continue
+            histno, case_no = self._ids_from_row(row, cells, header_map, counts)
             if not histno:
-                warnings.append("有一列無法辨識病歷號，已略過。")
                 continue
             name = self._roster_text(self._exact(cells, header_map, self._name_headers))
             name = re.sub(r"^(?:[（(]N[）)]\s*|New\s+(?=[\u3400-\u9fff]))", "", name, flags=re.I)
@@ -127,7 +172,7 @@ class PatientListParser:
             if pair and (not ward or ward == pair[1]):
                 ward, bed = pair.groups()
             elif pair:
-                warnings.append("病房與床號內的病房不一致，已略過。")
+                counts["bed_conflict"] += 1
                 continue
             age = self._roster_text(
                 self._exact(cells, header_map, ("年齡", "age", "歲數", "年齡(歲)"))
@@ -158,17 +203,52 @@ class PatientListParser:
                 )
             )
 
+        reasons = {
+            "no_key": "缺少可核對病歷號",
+            "invalid_chart": "病歷號格式不符",
+            "chart_conflict": "病歷號不一致",
+            "case_conflict": "住院序號不一致",
+            "invalid_case": "住院序號格式不符",
+            "unaligned": "欄位數不符",
+            "bed_conflict": "病房與床號不一致",
+        }
+        skipped = sum(counts[k] for k in reasons)
+        if skipped:
+            counts["skipped"] = skipped
+            if (
+                not patients
+                and counts["doctor_header"]
+                and not counts["chart_header"]
+                and counts["no_key"] == skipped
+            ):
+                warnings.append(
+                    f"這份表格有醫師欄位，未辨識病人清單（{skipped} 列）。請確認原系統是否還需選取醫師。"
+                )
+            else:
+                details = "、".join(
+                    f"{label} {counts[k]} 列" for k, label in reasons.items() if counts[k]
+                )
+                warnings.append(f"已略過 {skipped} 列（{details}）。")
         next_url = self._next_url(soup, page_url)
         declared_total = self._declared_total(soup)
         fingerprint_seed = (
             "|".join(patient.local_key for patient in patients) + f"|{next_url or ''}"
         )
         fingerprint = sha256(fingerprint_seed.encode("utf-8")).hexdigest()
-        return ParsedPatientPage(patients, next_url, declared_total, fingerprint, warnings)
+        return ParsedPatientPage(
+            patients, next_url, declared_total, fingerprint, warnings, dict(counts)
+        )
 
     @staticmethod
     def _normalize_header(value: str) -> str:
-        return re.sub(r"[\s　:：._-]", "", value).replace("／", "/").lower()
+        value = (
+            re.sub(r"[\s　:：._-]", "", value)
+            .replace("／", "/")
+            .replace("（", "(")
+            .replace("）", ")")
+            .lower()
+        )
+        return value.strip("▴▾↑↓▲▼△▽↕⇅⇵*＊")
 
     @staticmethod
     def _roster_text(value: str) -> str:
@@ -180,17 +260,45 @@ class PatientListParser:
 
     @classmethod
     def _headers(cls, rows: list[Tag]) -> tuple[Tag | None, dict[str, int]]:
-        for row in rows[:6]:
+        best = (None, {})
+        best_score = 0
+        # Flatten only explicit header groups, never propagate data between patients.
+        header_rows = [r for r in rows if r.find_parent("thead")]
+        if len(header_rows) > 1:
+            labels = table_to_tsv(
+                BeautifulSoup(
+                    "<table>" + "".join(map(str, header_rows)) + "</table>", "html.parser"
+                ).table,
+                max_rows=8,
+            ).splitlines()
+            columns = [r.split("\t") for r in labels]
+            if columns and all(len(row) == len(columns[0]) for row in columns):
+                merged = [
+                    cls._normalize_header(next((x for x in reversed(col) if x), ""))
+                    for col in zip(*columns, strict=True)
+                ]
+                if set(merged).intersection(cls._chart_headers):
+                    if sum(k in cls._chart_headers for k in merged) != 1:
+                        raise InterfaceChangedError("清單有多個病歷號欄位，無法核對。")
+                    return header_rows[-1], {key: i for i, key in enumerate(merged)}
+        for row in (header_rows or rows)[:8]:
             cells = row.find_all(["td", "th"], recursive=False)
             labels = [cls._normalize_header(c.get_text(" ", strip=True)) for c in cells]
-            if not set(labels).intersection(
-                cls._chart_headers + cls._name_headers + ("床號", "病床號", "病房床號")
-            ):
-                continue
-            if any(labels.count(key) > 1 for key in cls._chart_headers):
-                raise InterfaceChangedError("清單有多個病歷號欄位，無法核對。")
-            return row, {label: i for i, label in enumerate(labels)}
-        return None, {}
+            chart = bool(set(labels).intersection(cls._chart_headers))
+            name = bool(set(labels).intersection(cls._name_headers))
+            bed = bool(
+                set(labels).intersection(("床號", "病床號", "病房床號", "病房", "病房/床號"))
+            )
+            doctor = bool(
+                set(labels).intersection({"醫師姓名", "燈號", "醫師燈號", "醫師代號", "醫師代碼"})
+            )
+            score = 8 * chart + 4 * name + 2 * bed + doctor
+            if score > best_score:
+                if sum(key in cls._chart_headers for key in labels) > 1:
+                    raise InterfaceChangedError("清單有多個病歷號欄位，無法核對。")
+                best_score = score
+                best = row, {label: i for i, label in enumerate(labels)}
+        return best
 
     def _find_patient_table(self, soup: BeautifulSoup) -> Tag | None:
         candidates = []
@@ -201,8 +309,30 @@ class PatientListParser:
             explicit = table.get("id", "").lower() == "patlist"
             if explicit and (headers or not table.find("table")):
                 return table
+            if table.find(
+                "input",
+                attrs={"name": re.compile("^(histno|drid)$", re.I)},
+                type=lambda t: not t or t.lower() in {"text", "search"},
+            ):
+                continue
+            labelled = bool(
+                set(headers).intersection(
+                    self._name_headers + ("床號", "病床號", "病房床號", "病房/床號")
+                )
+            )
             if identified or (
-                headers and table.find("a", href=re.compile(r"[?&](?:histno|hisid)=", re.I))
+                labelled
+                and (
+                    table.find("a", href=re.compile(r"[?&](?:histno|hisid)=", re.I))
+                    or table.find(
+                        "input",
+                        attrs={
+                            "name": re.compile(r"^(?:histno|hisid|mrn)(?:\[\])?$", re.I),
+                            "type": re.compile("^(?:hidden|checkbox|radio)$", re.I),
+                        },
+                    )
+                    or table.find(attrs={"data-histno": True})
+                )
             ):
                 candidates.append(table)
         if len(candidates) > 1:
@@ -214,37 +344,82 @@ class PatientListParser:
         row: Tag,
         cells: list[str],
         header_map: dict[str, int],
+        counts: Counter,
     ) -> tuple[str, str]:
-        # A number from an arbitrary cell may be a phone, date or admission.
-        # Require a labelled column or a link carrying an explicit patient key.
+        # Only row-local, explicitly labelled keys. Never run scripts or
+        # extract arbitrary numbers from the row, page or search controls.
         charts: set[str] = set()
         cases: set[str] = set()
+        case_keys = ("caseno", "adicase", "case")
+        hints = set()
+
+        def add(key, value, origin):
+            key = key.casefold()
+            value = str(value).strip()
+            if not value or value in {"-", "--", "—", "未提供"}:
+                return
+            if key in self._histno_keys:
+                charts.add(value)
+                hints.add(origin)
+            elif key in case_keys:
+                cases.add(value)
+
         for key in self._chart_headers:
-            chart_cell = self._exact(cells, header_map, (key,))
-            if chart_cell:
-                charts.add(self._roster_text(chart_cell))
-        case_cell = self._exact(
-            cells, header_map, ("住院序號", "住院號", "住院號碼", "住院編號", "caseno", "adicase")
-        )
-        if case_cell and case_cell not in {"-", "--", "—", "未提供"}:
-            cases.add(case_cell)
-        for anchor in row.find_all("a", href=True):
-            if anchor.find_parent("tr") is not row:
+            value = self._roster_text(self._exact(cells, header_map, (key,)))
+            value = re.sub(r"^(?:病歷(?:號碼?|編號)|MRN|histno)\s*[:：#]\s*", "", value, flags=re.I)
+            # Accept an explicit status next to the number, never a second number.
+            value = re.sub(r"^(?:[（(]N[）)]|New)\s*", "", value, flags=re.I)
+            value = re.sub(r"\s*[（(](?:N|新入院|住院中|住院)[）)]$", "", value, flags=re.I)
+            if value and not re.fullmatch(r"[0-9]{5,12}", value):
+                counts["mixed_cell" if re.search(r"[0-9]", value) else "text_cell"] += 1
+            add("histno", value, "cell_key")
+        for key in ("住院序號", "住院號", "住院號碼", "住院編號", "caseno", "adicase"):
+            add("caseno", self._exact(cells, header_map, (key,)), "cell_key")
+        tags = [row, *row.find_all(["td", "th", "a", "input", "button", "span", "div"])]
+        for node in tags:
+            if node is not row and node.find_parent("tr") is not row:
                 continue
-            for key, value in parse_qsl(urlparse(anchor["href"]).query):
-                if key.lower() in self._histno_keys:
-                    charts.add(value)
-                elif key.lower() in ("caseno", "adicase", "case"):
-                    cases.add(value)
-        if len(charts) != 1 or len(cases) > 1:
-            return "", ""
-        histno = charts.pop()
-        case_no = cases.pop() if cases else ""
-        if not re.fullmatch(r"\d{5,12}", histno):
-            return "", ""
-        if case_no and not re.fullmatch(r"[A-Za-z0-9-]{4,24}", case_no):
-            return "", ""
-        return histno, case_no
+            if node.name == "input" and str(node.get("type", "")).lower() in {
+                "hidden",
+                "checkbox",
+                "radio",
+            }:
+                add(
+                    str(node.get("name", "")).removesuffix("[]"), node.get("value", ""), "input_key"
+                )
+            for key in ("histno", "chartno", "mrn", "caseno", "adicase"):
+                if node.has_attr("data-" + key):
+                    add(key, node["data-" + key], "data_key")
+            for attr in ("href", "onclick", "data-href", "data-url"):
+                raw = str(node.get(attr, ""))
+                if not raw:
+                    continue
+                # Inspect only the query portion, including literal URLs in a JS call.
+                # A malformed dynamic value must not be treated as a patient key.
+                if (attr == "onclick" or raw.lower().startswith("javascript:")) and (
+                    "+" in raw or chr(96) in raw
+                ):
+                    continue
+                for query in re.findall(r"""\?([^"'#\s]+)""", raw):
+                    for key, value in parse_qsl(query, keep_blank_values=False):
+                        add(key, value, "link_key")
+        counts.update(hints)
+        if not charts:
+            counts["no_key"] += 1
+        elif len(charts) != 1:
+            counts["chart_conflict"] += 1
+        elif len(cases) > 1:
+            counts["case_conflict"] += 1
+        else:
+            histno = charts.pop()
+            case_no = cases.pop() if cases else ""
+            if not re.fullmatch(r"[0-9]{5,12}", histno):
+                counts["invalid_chart"] += 1
+            elif case_no and not re.fullmatch(r"[A-Za-z0-9-]{4,24}", case_no):
+                counts["invalid_case"] += 1
+            else:
+                return histno, case_no
+        return "", ""
 
     @staticmethod
     def _exact(cells: list[str], headers: dict[str, int], keys: tuple[str, ...]) -> str:

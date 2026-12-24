@@ -1062,6 +1062,8 @@
   const outcomes={row_layout:"清單欄位統計",form_layout:"查詢欄位統計",separate_form:"使用獨立燈號表單",begin:"開始",ok:"已讀取",partial:"有缺漏或需核對",no_table:"找不到表格",no_match:"無相符病歷",
     unparsed:"有未辨識列",form_only:"只辨識到查詢欄",empty_rows:"表格未讀到資料列",no_results:"無可核對結果",
     case_format:"住院選單格式未辨識",case_missing:"選單缺序號",case_closed:"只有已結束的住院",case_multiple:"無法唯一辨識本次住院",
+    ward_recheck:"病歷號複查缺床位，改查最新病房清單",ward_result:"已比對病歷號與床位",ward_confirmed:"最新病房床位與住院序號已核對",
+    ward_incomplete:"最新病房清單不完整",ward_absent:"最新病房清單無此病人",ward_ambiguous:"病歷或床位重複",ward_no_case:"病房清單缺住院序號",ward_scope:"無法核對原病房",
     case_changed:"住院序號不符",identity:"身分不符",transfer:"床位變更",location_missing:"床位資料不足",name_changed:"姓名不符",
     ambiguous:"有多筆候選",incomplete_roster:"清單不完整",context_empty:"病歷頁空白",network:"連線失敗",timeout:"逾時",
     structure:"頁面格式未辨識",login:"連線失效",fallback:"改用完整表單",limit:"達讀取上限",no_menu:"未提供分類選單",

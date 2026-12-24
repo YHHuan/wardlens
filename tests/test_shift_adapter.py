@@ -408,3 +408,153 @@ def test_roster_placeholder_case_and_new_badge():
     assert PatientListParser().parse(html, "https://example.invalid").patients == [
         replace(PATIENT, case_no="")
     ]
+
+
+class LocationHospital(FakeHospital):
+    """Synthetic chart search omits location even when the inpatient list has it."""
+
+    def __init__(self):
+        super().__init__()
+        self.chart = replace(PATIENT, ward="", bed="", case_no="")
+        self.ward = [PATIENT]
+        self.mutate = lambda response: None
+
+    def get(self, url, **kwargs):
+        q = parse_qs(urlparse(url).query)
+        ward_check = q.get("action") == ["findPatient"] and q.get("wd") == [PATIENT.ward]
+        if q.get("action") == ["findPatient"]:
+            self.patients = self.ward if ward_check else [self.chart]
+        response = super().get(url, **kwargs)
+        if ward_check:
+            self.mutate(response)
+        return response
+
+
+@pytest.fixture
+def located():
+    client = VGHReadOnlyAdapter(session=LocationHospital())
+    client._logged_in = True
+    client._limiter.wait = lambda: None
+    return client
+
+
+@pytest.mark.parametrize("via", ["doctor", "ward", "shift", "urgent", "cache"])
+def test_recheck_missing_location_through_fresh_ward(located, via):
+    selection = PATIENT if via == "ward" else replace(PATIENT, case_no="")
+    if via == "cache":
+        current = located.validate_shift(selection)
+    else:
+        bundle = (
+            located.fetch_shift(selection, urgent=via == "urgent")
+            if via in ("shift", "urgent")
+            else located.fetch_patient_bundle(selection)
+        )
+        assert bundle.records
+        current = bundle.patient
+    assert current == PATIENT
+    calls = located.session.calls
+    assert [x[0] for x in calls[:3]] == ["findPatient", "findPatient", "findEmr"]
+    assert calls[0][1]["histno"] == [PATIENT.histno]
+    assert calls[1][1]["wd"] == [PATIENT.ward] and "histno" not in calls[1][1]
+    assert calls[2][1]["histno"] == [PATIENT.histno]
+    assert sum(action == "findPatient" for action, _ in calls) == 2
+    trace = located.trace.snapshot()["events"]
+    assert any(x["event"] == "ward_confirmed" for x in trace)
+    assert all(
+        v not in str(trace) for v in (PATIENT.histno, PATIENT.ward, PATIENT.case_no, PATIENT.name)
+    )
+
+
+@pytest.mark.parametrize(
+    "values,reason",
+    [
+        (dict(ward="B22"), "transfer"),
+        (dict(bed="19"), "transfer"),
+        (dict(name="測試乙"), "name_changed"),
+        (dict(case_no="OLD001"), "case_changed"),
+        (dict(histno="90000021"), "no_match"),
+    ],
+)
+def test_partial_location_conflict_blocks_before_fallback(located, values, reason):
+    from wardlens.emr.field import ContextError
+
+    located.session.chart = replace(located.session.chart, **values)
+    with pytest.raises(ContextError) as error:
+        located.fetch_patient_bundle(PATIENT)
+    assert error.value.reason == reason
+    assert len(located.session.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "rows,reason",
+    [
+        ([replace(PATIENT, bed="09")], "transfer"),
+        ([replace(PATIENT, ward="B22")], "transfer"),
+        ([replace(PATIENT, case_no="NEW0002")], "case_changed"),
+        ([replace(PATIENT, name="測試乙")], "name_changed"),
+        ([replace(PATIENT, case_no="")], "ward_no_case"),
+        ([replace(PATIENT, bed="")], "ward_incomplete"),
+        ([replace(PATIENT, histno="90000999")], "ward_absent"),
+        ([PATIENT, PATIENT], "ward_ambiguous"),
+        ([PATIENT, replace(PATIENT, bed="13")], "ward_ambiguous"),
+        ([PATIENT, replace(PATIENT, histno="90000008")], "ward_ambiguous"),
+        ([PATIENT, replace(PATIENT, ward="B22", histno="90000008")], "ward_scope"),
+    ],
+)
+def test_ward_recheck_never_trusts_previous_roster(located, rows, reason):
+    from wardlens.emr.field import ContextError
+
+    located.session.ward = rows
+    with pytest.raises(ContextError) as error:
+        located.validate_shift(PATIENT)
+    assert error.value.reason == reason
+    assert [action for action, _ in located.session.calls] == ["findPatient", "findPatient"]
+
+
+@pytest.mark.parametrize("alter", ["more", "unreadable", "redirect", "total"])
+def test_recheck_requires_one_complete_ward_page(located, alter):
+    from wardlens.emr.field import ContextError
+
+    def mutate(response):
+        if alter == "more":
+            response._content += b'<a rel="next" href="?page=2">more</a>'
+        elif alter == "redirect":
+            response.url += "&wd=OTHER"
+        elif alter == "total":
+            response._content = response._content.replace("共 1 人".encode(), "共 2 人".encode())
+        else:
+            response._content = b"<form></form>"
+
+    located.session.mutate = mutate
+    with pytest.raises(ContextError) as error:
+        located.fetch_shift(PATIENT)
+    assert error.value.reason == ("ward_scope" if alter == "redirect" else "ward_incomplete")
+    assert len(located.session.calls) == 2
+
+
+def test_chart_and_ward_must_agree_when_clinician_lacks_encounter(located):
+    from wardlens.emr.field import ContextError
+
+    located.session.chart = replace(PATIENT, ward="", case_no="OTHER01")
+    with pytest.raises(ContextError) as error:
+        located.validate_shift(replace(PATIENT, case_no=""))
+    assert error.value.reason == "case_changed"
+    assert len(located.session.calls) == 2
+
+
+def test_ward_recheck_still_validates_context_identity(located):
+    from wardlens.emr.field import IdentityMismatch
+
+    located.session.context_header = "病歷號：90000000"
+    with pytest.raises(IdentityMismatch):
+        located.validate_shift(PATIENT)
+    assert len(located.session.calls) == 3
+
+
+def test_ward_recheck_counts_toward_budget(located):
+    from wardlens.emr.base import RequestBudgetExceeded
+    from wardlens.emr.vgh import _RequestBudget
+
+    with pytest.raises(RequestBudgetExceeded):
+        located._verify_context(PATIENT, _RequestBudget(1), shift=False)
+    assert len(located.session.calls) == 1

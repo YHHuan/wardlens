@@ -319,6 +319,9 @@ class ClinicalSession:
                             self.trace.add(kind, failure)
                             if kind=="search":
                                 self.list_status="查詢中斷 ["+failure+"] "+HINTS[failure]
+                            elif failure == "transfer" and not cancellation.is_set():
+                                self.job["chart_lookup_available"] = True
+                                message = f"[{failure}] {HINTS[failure]}"
                             elif failure in {"timeout","network","structure","identity"}:
                                 message=f"[{failure}] {HINTS[failure]}"
                         if kind in {"load","search","personal_build"}:
@@ -444,6 +447,19 @@ class ClinicalSession:
         histnos = [s for s in re.split(r"[\s,，;；]+", _text(body, "histnos", 3000)) if s]
         mine = body.get("mine") is True
         doctor, ward = doctor.strip(), ward.strip()
+        if body.get("lookup_selected") is True:
+            self._require_epoch(body)
+            selected = self.current_patient
+            if (
+                mine or doctor or ward or histnos or not selected
+                or not self.job or not self.job.get("chart_lookup_available")
+                or self.job.get("status") != "failed"
+                or not re.fullmatch(r"[0-9]{5,12}", selected.histno)
+            ):
+                raise UserError("目前無法使用此病歷號單查，請重新選取病人。", 409)
+            # Start a fresh roster query. Never auto-select, load, or carry
+            # forward the previous bed, bundle, or encounter after a conflict.
+            histnos = [selected.histno]
         if mine and (doctor or ward or histnos):
             raise UserError("「我的病人」不接受其他查詢條件。")
         mode = (
@@ -480,6 +496,8 @@ class ClinicalSession:
                     self._annotations[k] = self._saved_annotations[ident]
             count = f"{len(result.patients)} 人｜" if result.patients or result.complete else ""
             self.list_status = count + ("清單完整" if result.complete else "清單不完整")
+            if body.get("lookup_selected") is True and result.patients:
+                self.list_status += "｜已改用病歷號單查，請對照原系統確認身分、床位和本次住院後再選取。"
             if result.warnings:
                 distinct = list(dict.fromkeys(w.rstrip("。；") for w in result.warnings))
                 self.list_status += "｜" + "；".join(distinct[:3]) + "。"

@@ -500,3 +500,33 @@ def test_profile_picker_uses_only_catalog_or_builtins(session):
     session.action("pick_model", body)
     assert session.settings.profile("fast").model == body["model"]
     assert session.settings.require_zdr
+
+
+def test_location_conflict_shortcut_is_bound_to_current_selection_and_only_searches(session, monkeypatch):
+    from wardlens.emr.field import ContextError
+
+    choose_demo(session)
+    original = session.current_patient
+    query = {"lookup_selected": True, "epoch": session.epoch}
+    with pytest.raises(UserError):
+        session.action("search", query)
+
+    def fail(*args, **kwargs):
+        raise ContextError("transfer")
+
+    monkeypatch.setattr(session.adapter, "fetch_patient_bundle", fail)
+    session.action("load", {"epoch": session.epoch, "months": 3})
+    deadline = time.monotonic() + 3
+    while session.busy and time.monotonic() < deadline:
+        time.sleep(0.005)
+    assert session.state()["job"]["chart_lookup_available"]
+    for overrides in ({"epoch": session.epoch - 1}, {"histnos": "90000008"}, {"ward": "TEST"}):
+        with pytest.raises(UserError):
+            session.action("search", {**query, **overrides})
+    session.action("search", query)
+    finish(session)
+    assert [p.histno for p in session.patients.values()] == [original.histno]
+    assert session.current_patient is None and not session.bundles
+    assert "請對照原系統" in session.list_status
+    with pytest.raises(UserError):
+        session.action("search", query)

@@ -232,6 +232,7 @@
       $("search-button").disabled = !state || !state.logged_in || state.shift.working;
       $("login-button").disabled=Boolean(state?.shift.working);
       $("logout-button").disabled ||= Boolean(state?.shift.working);
+      $("lookup-selected").disabled = !state?.job?.chart_lookup_available || !state.selected_id || state.shift.working;
       $("load-patient").disabled = !state || !state.selected_id || state.shift.working;
       $("export-docx").disabled = $("export-csv").disabled = !state || !(state.patients || []).length;
       $("developer-open").disabled = !state || !state.settings.developer_mode;
@@ -256,6 +257,7 @@
       if (selected) node.setAttribute("aria-current", "page"); else node.removeAttribute("aria-current");
     }
     $("patient-heading").hidden = !["rounding","emergency"].includes(name);
+    $("location-recovery").hidden = $("patient-heading").hidden || !state?.selected_id || !state.job?.chart_lookup_available || state.job.status!=="failed";
     $("patient-tools").hidden = $("patient-heading").hidden || !state?.selected_id;
     $("scope-note").hidden=name==="shift"||!$("scope-note").textContent;
     for (const tab of ["shift","rounding", "emergency", "settings", "browser"]) $("tab-" + tab).hidden = tab !== name;
@@ -824,6 +826,7 @@
     $("search-debug").hidden = !(state.list_status.includes("清單不完整") || state.list_status.includes("查詢中斷"));
     if (!demoDirty) $("demo").checked = Boolean(state.demo);
     if (state.logged_in && !previousLoggedIn) $("login-panel").open = false;
+    $("location-recovery").hidden = $("patient-heading").hidden || !state?.selected_id || !state.job?.chart_lookup_available || state.job.status!=="failed";
     $("patient-tools").hidden = $("patient-heading").hidden || !state.selected_id;
     setText("pin-current",state.selected?.pinned?"★ 取消釘選":"☆ 釘選病人");
     setText("note-summary",state.note?"本班筆記 · 已儲存":"本班筆記");
@@ -1062,9 +1065,10 @@
   const outcomes={row_layout:"清單欄位統計",form_layout:"查詢欄位統計",separate_form:"使用獨立燈號表單",begin:"開始",ok:"已讀取",partial:"有缺漏或需核對",no_table:"找不到表格",no_match:"無相符病歷",
     unparsed:"有未辨識列",form_only:"只辨識到查詢欄",empty_rows:"表格未讀到資料列",no_results:"無可核對結果",
     case_format:"住院選單格式未辨識",case_missing:"選單缺序號",case_closed:"只有已結束的住院",case_multiple:"無法唯一辨識本次住院",
-    ward_recheck:"病歷號複查缺床位，改查最新病房清單",ward_result:"已比對病歷號與床位",ward_confirmed:"最新病房床位與住院序號已核對",
+    bed_padding:"床號前導零不同",bed_compact:"病房與床號連寫",location_conflict:"床位資料不一致",
+    ward_recheck:"正在比對最新病房清單",ward_result:"已比對病歷號與床位",ward_confirmed:"最新病房床位與住院序號已核對",
     ward_incomplete:"最新病房清單不完整",ward_absent:"最新病房清單無此病人",ward_ambiguous:"病歷或床位重複",ward_no_case:"病房清單缺住院序號",ward_scope:"無法核對原病房",
-    case_changed:"住院序號不符",identity:"身分不符",transfer:"床位變更",location_missing:"床位資料不足",name_changed:"姓名不符",
+    case_changed:"住院序號不符",identity:"身分不符",transfer:"床位資料不一致，未確認換床",location_missing:"床位資料不足",name_changed:"姓名不符",
     ambiguous:"有多筆候選",incomplete_roster:"清單不完整",context_empty:"病歷頁空白",network:"連線失敗",timeout:"逾時",
     structure:"頁面格式未辨識",login:"連線失效",fallback:"改用完整表單",limit:"達讀取上限",no_menu:"未提供分類選單",
     unverified_empty:"無可讀資料列",refresh:"重新讀取",selected_current:"唯一明確住院中",selected_unique:"單一序號",reused:"沿用快照"};
@@ -1081,6 +1085,7 @@
       const row=element("div",null,"field-step");
       let detail=outcomes[item.event]||item.event;
       if(item.event==="form_layout") detail=item.separate_forms?"燈號與病歷號分屬兩表單":item.same_form?(item.different_rows?"同一表單、分行輸入":"共用查詢表單"):"未能比對兩欄";
+      if(item.event==="location_conflict") detail=(item.ward_page?"病房清單":"病歷號複查")+"的"+(item.ward_diff&&item.bed_diff?"病房及床號":item.ward_diff?"病房":"床號")+"與另一來源不符";
       if(item.event==="row_layout") detail=item.skipped?"已略過 "+item.skipped+" 列，請核對清單":"已檢查清單欄位";
       row.append(element("strong",stageNames[item.stage]||item.stage),element("span",detail),element("code",item.event));
       $("field-steps").append(row);
@@ -1114,6 +1119,15 @@
     const payload={mine:mode==="mine",doctor_id:mode==="doctor"?$("doctor-id").value.trim():"",ward:mode==="ward"?$("ward").value.trim():"",histnos:mode==="chart"?$("histnos").value.trim():""};
     $("patient-filter").value=""; closePreview();selectTab("shift");await startJob("search",payload,true);
   }), "submit");
+  bind("lookup-selected", () => exclusive(async () => {
+    if (!state?.job?.chart_lookup_available || !state.selected_id) return;
+    if (!window.confirm("改用目前病歷號重新查詢會取代清單，清除草稿、回答、本班卡片與待辦。請先保存需要的筆記。繼續查詢？")) return;
+    const epoch=state.epoch;
+    closePreview();
+    $("patient-filter").value=""; $("histnos").value="";
+    $("search-by").value="chart"; updateSearchMode(); selectTab("shift");
+    await startJob("search",{epoch,lookup_selected:true},true);
+  }));
   bind("patient-filter", () => { if (state) { renderPatients(); updateControls(); } }, "input");
   bind("load-patient", () => exclusive(async () => {
     if (Object.values(workspaces).some(workspace => workspace.modified) && !window.confirm("成功載入後會取代兩頁已編輯的資料，問題會保留。確定更新？")) return;

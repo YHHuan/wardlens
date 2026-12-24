@@ -9,6 +9,7 @@ from urllib.parse import parse_qsl, urljoin, urlparse
 from bs4 import BeautifulSoup, Tag
 
 from wardlens.emr.base import InterfaceChangedError
+from wardlens.emr.locations import parse_location
 from wardlens.models import PatientSummary
 
 
@@ -162,18 +163,11 @@ class PatientListParser:
             combined = self._exact(
                 cells, header_map, ("病房床號", "病房病床號", "wardbed", "病房/床號", "病房／床號")
             )
-            ward = self._roster_text(ward)
-            bed = self._roster_text(bed or combined)
-            if not bed and re.fullmatch(r"[A-Za-z0-9]+\s*[- /]\s*[A-Za-z0-9]+", ward):
-                ward, bed = "", ward
-            # Only split explicitly separated locations. A bare numeric value
-            # could be a bed, ward or identifier, never infer a missing ward.
-            pair = re.fullmatch(r"([A-Za-z0-9]+)\s*[- /]\s*([A-Za-z0-9]+)", bed)
-            if pair and (not ward or ward == pair[1]):
-                ward, bed = pair.groups()
-            elif pair:
+            location = parse_location(self._roster_text(ward), self._roster_text(bed or combined))
+            if location is None:
                 counts["bed_conflict"] += 1
                 continue
+            ward, bed = location
             age = self._roster_text(
                 self._exact(cells, header_map, ("年齡", "age", "歲數", "年齡(歲)"))
             )

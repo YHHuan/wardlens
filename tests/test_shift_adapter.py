@@ -558,3 +558,100 @@ def test_ward_recheck_counts_toward_budget(located):
     with pytest.raises(RequestBudgetExceeded):
         located._verify_context(PATIENT, _RequestBudget(1), shift=False)
     assert len(located.session.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "ward,bed,kind",
+    [
+        ("A12", "8", "bed_padding"),
+        ("", "008", "bed_padding"),
+        ("", "A1208", "bed_compact"),
+        ("", "Ａ１２８", "bed_compact"),
+    ],
+)
+def test_bed_format_requires_fresh_location_and_encounter(located, ward, bed, kind):
+    located.session.chart = replace(PATIENT, ward=ward, bed=bed, case_no="")
+    assert located.validate_shift(replace(PATIENT, case_no="")) == PATIENT
+    assert [action for action, _ in located.session.calls] == [
+        "findPatient",
+        "findPatient",
+        "findEmr",
+    ]
+    events = located.trace.snapshot()["events"]
+    assert events[0]["event"] == kind
+    assert any(e["event"] == "ward_confirmed" for e in events)
+    assert not any(
+        token in str(events)
+        for token in (PATIENT.histno, PATIENT.name, PATIENT.ward, PATIENT.case_no)
+    )
+
+
+@pytest.mark.parametrize(
+    "ward,bed,ward_diff,bed_diff",
+    [
+        ("A012", "08", 1, 0),
+        ("B12", "8", 1, 1),
+        ("A12", "08A", 0, 1),
+        ("", "A1209", 0, 1),
+        ("", "08 (09)", 0, 1),
+        ("", "A12-08 或 09", 0, 1),
+    ],
+)
+def test_actual_location_conflicts_are_not_normalized(located, ward, bed, ward_diff, bed_diff):
+    from wardlens.emr.field import ContextError
+
+    located.session.chart = replace(PATIENT, ward=ward, bed=bed)
+    with pytest.raises(ContextError) as error:
+        located.fetch_patient_bundle(PATIENT)
+    assert error.value.reason == "transfer"
+    assert "已變更" not in str(error.value)
+    assert len(located.session.calls) == 1
+    evidence = located.trace.snapshot()["events"][0]
+    assert evidence["event"] == "location_conflict" and evidence["ward_page"] == 0
+    assert (evidence["ward_diff"], evidence["bed_diff"]) == (ward_diff, bed_diff)
+
+
+@pytest.mark.parametrize(
+    "ward,bed",
+    [
+        ("ａ１２", "０８床"),
+        ("", "Ａ１２－０８（Ｎ）"),
+        ("", "A12 病房 床號：08 床"),
+        ("", "(N) A12 / 08"),
+        ("A12", "床號：08"),
+    ],
+)
+def test_unambiguous_display_labels_preserve_location_without_extra_reads(located, ward, bed):
+    located.session.chart = replace(PATIENT, ward=ward, bed=bed)
+    assert located.validate_shift(PATIENT) == PATIENT
+    assert len(located.session.calls) == 2
+
+
+def test_duplicate_padded_bed_in_fresh_ward_blocks_load(located):
+    from wardlens.emr.field import ContextError
+
+    located.session.chart = replace(PATIENT, bed="8")
+    located.session.ward = [PATIENT, replace(PATIENT, histno="90000008", bed="8")]
+    with pytest.raises(ContextError) as error:
+        located.fetch_patient_bundle(PATIENT)
+    assert error.value.reason == "ward_ambiguous"
+    assert len(located.session.calls) == 2
+
+
+def test_padding_never_bypasses_case_or_ward_conflict(located):
+    from wardlens.emr.field import ContextError
+
+    located.session.chart = replace(PATIENT, bed="8", case_no="")
+    located.session.ward = [replace(PATIENT, case_no="NEW0002")]
+    with pytest.raises(ContextError) as error:
+        located.validate_shift(PATIENT)
+    assert error.value.reason == "case_changed"
+    located.session.ward = [replace(PATIENT, bed="09")]
+    with pytest.raises(ContextError) as error:
+        located.validate_shift(PATIENT)
+    assert error.value.reason == "transfer"
+    assert any(
+        e["event"] == "location_conflict" and e["ward_page"] == 1
+        for e in located.trace.snapshot()["events"]
+    )
+    assert all(action == "findPatient" for action, _ in located.session.calls)

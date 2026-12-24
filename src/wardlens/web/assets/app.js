@@ -232,7 +232,7 @@
       $("search-button").disabled = !state || !state.logged_in || state.shift.working;
       $("login-button").disabled=Boolean(state?.shift.working);
       $("logout-button").disabled ||= Boolean(state?.shift.working);
-      $("lookup-selected").disabled = !state?.job?.chart_lookup_available || !state.selected_id || state.shift.working;
+      $("lookup-selected").disabled = !state?.location_unverified || !state.selected_id || state.shift.working;
       $("load-patient").disabled = !state || !state.selected_id || state.shift.working;
       $("export-docx").disabled = $("export-csv").disabled = !state || !(state.patients || []).length;
       $("developer-open").disabled = !state || !state.settings.developer_mode;
@@ -257,7 +257,7 @@
       if (selected) node.setAttribute("aria-current", "page"); else node.removeAttribute("aria-current");
     }
     $("patient-heading").hidden = !["rounding","emergency"].includes(name);
-    $("location-recovery").hidden = $("patient-heading").hidden || !state?.selected_id || !state.job?.chart_lookup_available || state.job.status!=="failed";
+    $("location-recovery").hidden = $("patient-heading").hidden || !state?.selected_id || !state.location_unverified;
     $("patient-tools").hidden = $("patient-heading").hidden || !state?.selected_id;
     $("scope-note").hidden=name==="shift"||!$("scope-note").textContent;
     for (const tab of ["shift","rounding", "emergency", "settings", "browser"]) $("tab-" + tab).hidden = tab !== name;
@@ -826,7 +826,7 @@
     $("search-debug").hidden = !(state.list_status.includes("清單不完整") || state.list_status.includes("查詢中斷"));
     if (!demoDirty) $("demo").checked = Boolean(state.demo);
     if (state.logged_in && !previousLoggedIn) $("login-panel").open = false;
-    $("location-recovery").hidden = $("patient-heading").hidden || !state?.selected_id || !state.job?.chart_lookup_available || state.job.status!=="failed";
+    $("location-recovery").hidden = $("patient-heading").hidden || !state?.selected_id || !state.location_unverified;
     $("patient-tools").hidden = $("patient-heading").hidden || !state.selected_id;
     setText("pin-current",state.selected?.pinned?"★ 取消釘選":"☆ 釘選病人");
     setText("note-summary",state.note?"本班筆記 · 已儲存":"本班筆記");
@@ -839,7 +839,8 @@
     else setText("selected-patient", "選取病人，開始整理");
     const minutes = state.snapshot_age_minutes;
     setText("snapshot", minutes == null ? "尚未載入這位病人的資料；可直接輸入病況提問" : "資料擷取於 " + minutes + " 分鐘前 · 生命徵象以實際量測時間為準");
-    $("snapshot").className = minutes != null && minutes >= 15 ? "muted warning" : "muted";
+    if (state.location_unverified) setText("snapshot","床位尚未核對，舊資料已停用。保留的草稿請勿作為本次住院資料。");
+    $("snapshot").className = state.location_unverified || (minutes != null && minutes >= 15) ? "muted warning" : "muted";
     renderProfiles(state.profiles || []);
     for (const key of Object.keys(workspaces)) {
       const ticket = transformedDrafts.get(key), workspace = workspaces[key];
@@ -1120,7 +1121,7 @@
     $("patient-filter").value=""; closePreview();selectTab("shift");await startJob("search",payload,true);
   }), "submit");
   bind("lookup-selected", () => exclusive(async () => {
-    if (!state?.job?.chart_lookup_available || !state.selected_id) return;
+    if (!state?.location_unverified || !state.selected_id) return;
     if (!window.confirm("改用目前病歷號重新查詢會取代清單，清除草稿、回答、本班卡片與待辦。請先保存需要的筆記。繼續查詢？")) return;
     const epoch=state.epoch;
     closePreview();

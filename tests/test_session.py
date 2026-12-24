@@ -514,12 +514,23 @@ def test_location_conflict_shortcut_is_bound_to_current_selection_and_only_searc
     def fail(*args, **kwargs):
         raise ContextError("transfer")
 
+    old = PatientBundle(original, fetched_at=datetime.now(UTC))
+    session.bundles[original.local_key] = old
+    session._fill(old)
+    session.drafts["rounding"]["question"] = "keep my question"
     monkeypatch.setattr(session.adapter, "fetch_patient_bundle", fail)
     session.action("load", {"epoch": session.epoch, "months": 3})
     deadline = time.monotonic() + 3
     while session.busy and time.monotonic() < deadline:
         time.sleep(0.005)
-    assert session.state()["job"]["chart_lookup_available"]
+    assert session.state()["location_unverified"]
+    assert session.current_bundle is None and session.overview is None
+    assert session.drafts["rounding"]["question"] == "keep my question"
+    with pytest.raises(UserError, match="床位"):
+        session.action("prepare", {"workspace": "rounding", "epoch": session.epoch})
+    with pytest.raises(UserError):
+        session.action("search", query)
+    query["epoch"] = session.epoch
     for overrides in ({"epoch": session.epoch - 1}, {"histnos": "90000008"}, {"ward": "TEST"}):
         with pytest.raises(UserError):
             session.action("search", {**query, **overrides})

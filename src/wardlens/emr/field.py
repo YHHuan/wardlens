@@ -14,7 +14,12 @@ from wardlens.emr.base import (
 )
 
 HINTS = {
-    "location_missing": "名單缺病房或床號。請用病房重查，再核對床位。",
+    "location_missing": "選取的資料缺少可核對的完整床位。請回原系統確認病房與床號。",
+    "ward_incomplete": "最新病房清單有缺漏或分頁，無法確認床位。請查原系統並下載診斷。",
+    "ward_absent": "最新病房清單已找不到這位病人。請確認是否轉床或出院。",
+    "ward_ambiguous": "最新病房清單有重複病歷或床位。請回原系統核對。",
+    "ward_no_case": "最新病房清單缺住院序號。請回原系統確認本次住院並下載診斷。",
+    "ward_scope": "複查結果無法確認為原病房。請核對原系統並下載診斷。",
     "no_table": "複查時找不到病人表格。請用病歷號單查並下載診斷。",
     "no_match": "複查沒有相符病歷。請回原系統核對目前名單。",
     "ambiguous": "同一病歷有多筆候選。請回原系統核對本次住院。",
@@ -93,6 +98,9 @@ EVENTS = set(HINTS) | {
     "row_layout",
     "form_layout",
     "separate_form",
+    "ward_recheck",
+    "ward_result",
+    "ward_confirmed",
 }
 COUNTS = {
     "rows",
@@ -119,6 +127,8 @@ COUNTS = {
     "has_table",
     "has_chart",
     "has_bed",
+    "has_ward",
+    "occupants",
     "has_case",
     "header_count",
     "data_rows",

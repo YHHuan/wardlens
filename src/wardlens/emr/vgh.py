@@ -1619,6 +1619,83 @@ class VGHReadOnlyAdapter:
             self._active_budget = None
             self._shift_read = False
 
+    @staticmethod
+    def _context_conflict(a: PatientSummary, b: PatientSummary) -> str:
+        """An absent value can be rechecked. Contradictory values cannot."""
+        if a.case_no and b.case_no and a.case_no != b.case_no:
+            return "case_changed"
+        if (a.ward and b.ward and a.ward != b.ward) or (a.bed and b.bed and a.bed != b.bed):
+            return "transfer"
+        if a.name and b.name and a.name != b.name:
+            return "name_changed"
+        return ""
+
+    def _recheck_ward(
+        self, selected: PatientSummary, chart: PatientSummary, budget: _RequestBudget
+    ) -> PatientSummary:
+        """Read one fresh ward page, before entering the selected chart.
+
+        Use raw parsed rows to detect duplicate charts and double-booked beds
+        before any list deduplication. Never reuse the user's previous results.
+        """
+        self.trace.add(
+            "context",
+            "ward_recheck",
+            has_ward=int(bool(chart.ward)),
+            has_bed=int(bool(chart.bed)),
+            has_case=int(bool(chart.case_no)),
+        )
+        if (
+            not selected.histno
+            or not selected.bed
+            or not re.fullmatch(r"[A-Za-z0-9]{1,12}", selected.ward)
+            or selected.ward == "0"
+        ):
+            raise ContextError("location_missing")
+        budget.consume()
+        target = self._roster_url(ward=selected.ward)
+        page = self._get(target)
+        if page.url != target:
+            raise ContextError("ward_scope")
+        try:
+            roster = self._parser.parse(page.text, page.url)
+        except InterfaceChangedError as exc:
+            raise ContextError("ward_incomplete") from exc
+        rows = roster.patients
+        matches = [p for p in rows if p.histno == selected.histno]
+        occupants = [p for p in rows if (p.ward, p.bed) == (selected.ward, selected.bed)]
+        self.trace.add(
+            "context",
+            "ward_result",
+            rows=len(rows),
+            matches=len(matches),
+            occupants=len(occupants),
+            skipped=roster.row_counts.get("skipped", 0),
+            declared=roster.declared_total,
+        )
+        if (
+            roster.warnings
+            or roster.next_url
+            or (roster.declared_total is not None and roster.declared_total != len(rows))
+            or any(not p.bed or not p.ward for p in rows)
+        ):
+            raise ContextError("ward_incomplete")
+        if not matches:
+            raise ContextError("ward_absent")
+        if len(matches) != 1 or len(occupants) > 1:
+            raise ContextError("ward_ambiguous")
+        current = matches[0]
+        for prior in (selected, chart):
+            conflict = self._context_conflict(prior, current)
+            if conflict:
+                raise ContextError(conflict)
+        if len(occupants) != 1 or any(p.ward != selected.ward for p in rows):
+            raise ContextError("ward_scope")
+        if not current.case_no:
+            raise ContextError("ward_no_case")
+        self.trace.add("context", "ward_confirmed")
+        return current
+
     def _verify_context(
         self, patient: PatientSummary, budget: _RequestBudget, *, shift: bool
     ) -> PatientSummary:
@@ -1678,25 +1755,16 @@ class VGHReadOnlyAdapter:
             )
             raise ContextError(reason)
         current = matches[0]
-        if (
-            (patient.case_no and current.case_no and patient.case_no != current.case_no)
-            or (patient.ward and patient.ward != current.ward)
-            or (patient.bed and patient.bed != current.bed)
-            or (patient.name and current.name and current.name != patient.name)
-        ):
+        try:
+            conflict = self._context_conflict(patient, current)
+            if conflict:
+                raise ContextError(conflict)
+            if (patient.ward and not current.ward) or (patient.bed and not current.bed):
+                current = self._recheck_ward(patient, current, budget)
+        except ContextError as exc:
             self.field_counts["context_mismatch"] += 1
-            reason = (
-                "case_changed"
-                if patient.case_no and current.case_no and patient.case_no != current.case_no
-                else "location_missing"
-                if (patient.ward and not current.ward) or (patient.bed and not current.bed)
-                else "transfer"
-                if (patient.ward and patient.ward != current.ward)
-                or (patient.bed and patient.bed != current.bed)
-                else "name_changed"
-            )
-            self.trace.add("context", reason)
-            raise ContextError(reason)
+            self.trace.add("context", exc.reason)
+            raise
         budget.consume()
         context = self._get(self._url("findEmr", histno=patient.histno))
         soup = BeautifulSoup(context.text, "html.parser")

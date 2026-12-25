@@ -123,7 +123,7 @@
     board.start = button("整理近期資料", () => enqueue(board, board.chosen), "primary", "shift-start");
     const tools = node("div", null, "sh-tools");
     board.cache = button("查看 24h 暫存", () => enqueue(board, board.chosen, false, false, true), "quiet", "shift-cache");
-    tools.append(board.hint, board.cache, board.start);
+    tools.append(board.hint, button("多人查房單",()=>board.bridge.tab("sheet"),"quiet","shift-sheet"),board.cache,board.start);
     board.panel.append(entry, board.selected, tools);
     board.message = node("p", "", "sh-error");
     board.message.setAttribute("role", "alert");
@@ -139,7 +139,7 @@
     board.feed = node("div", null, "sh-feed");
     board.list = node("section");
     board.list.append(progress, board.alerts, board.feed);
-    board.footer = node("p", "單次快照，不會自動追蹤新結果。待辦只在本工作台顯示。閒置約一小時會結束並清除待辦。", "sh-footer");
+    board.footer = node("p", "單次快照，不會自動追蹤新結果。未完成待辦會列入查房單。閒置約一小時會結束並清除待辦。", "sh-footer");
     root.append(banner, composer, board.list, board.footer);
 
     function update() {

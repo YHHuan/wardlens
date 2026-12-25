@@ -200,7 +200,7 @@
     clearTimeout(workspace.timer);
     workspace.data.value = ""; workspace.question.value = "";
     workspace.revision = 0; workspace.syncedRevision = -1; workspace.dirty = false; workspace.modified = false;
-    workspace.answerText = ""; workspace.answerSignature = "";
+    $(key+"-again").hidden=true; workspace.answerText = ""; workspace.answerSignature = "";
     workspace.answer.replaceChildren(); workspace.raw.textContent = "";
     workspace.answerStatus.textContent = "尚未生成";
     workspace.draftStatus.textContent = "";
@@ -208,7 +208,7 @@
     workspace.privacyStatus.className = "privacy-status";
   }
   function disconnect(title, message) {
-    window.clearShift?.(); $("locked-screen").hidden=true;
+    clearSheet(); window.clearShift?.(); $("locked-screen").hidden=true;
     alive = false; token = ""; clearTimeout(pollTimer); closePreview();
     for (const key of Object.keys(workspaces)) clearWorkspaceLocal(key);
     for (const node of document.querySelectorAll("input,textarea")) node.value = "";
@@ -243,6 +243,12 @@
       workspace.copyAnswer.disabled = !workspace.answerText;
     }
     const loading = Boolean(state && state.busy && state.job && state.job.kind === "load");
+    $("batch-stop").hidden=!loading;
+    $("sheet-save").hidden=state?.answers?.rounding?.status!=="complete"||!state?.can_print_answer;
+    if(!busy){
+      $("run-batch").disabled=!state?.patients?.length||state.shift.working;
+      $("extra-fetch").disabled=!state?.selected?.loaded||state.shift.working;
+    }
     $("cancel-load").hidden = !loading;
     $("cancel-load").disabled = !alive || requestBusy || !loading;
     $("load-progress").hidden = !loading;
@@ -260,7 +266,7 @@
     $("location-recovery").hidden = $("patient-heading").hidden || !state?.selected_id || !state.location_unverified;
     $("patient-tools").hidden = $("patient-heading").hidden || !state?.selected_id;
     $("scope-note").hidden=name==="shift"||!$("scope-note").textContent;
-    for (const tab of ["shift","rounding", "emergency", "settings", "browser"]) $("tab-" + tab).hidden = tab !== name;
+    for (const tab of ["shift","rounding","sheet", "emergency", "settings", "browser"]) $("tab-" + tab).hidden = tab !== name;
   }
   function workspaceValues(key) {
     const workspace = workspaces[key];
@@ -276,7 +282,7 @@
     workspace.draftStatus.textContent = "正在更新草稿…";
     workspace.answerStatus.textContent = "輸入已更動，尚未生成";
     workspace.answerStatus.className = "answer-status idle";
-    workspace.answerText = ""; workspace.answerSignature = ""; workspace.answer.replaceChildren(element("p", "資料或問題已修改，請重新生成。", "answer-placeholder")); workspace.raw.textContent = "";
+    $(key+"-again").hidden=true; workspace.answerText = ""; workspace.answerSignature = ""; workspace.answer.replaceChildren(element("p", "資料或問題已修改，請重新生成。", "answer-placeholder")); workspace.raw.textContent = "";
     if (previewWorkspace === key) closePreview();
     clearTimeout(workspace.timer);
     workspace.timer = setTimeout(() => flushDraft(key).catch(error => notice(error.message, "error")), 400);
@@ -327,14 +333,26 @@
     const questionLabel = element("label", emergency ? "病況 / 已做處置 / 想確認的問題" : "問題或特別想追蹤的事", "question-label"); questionLabel.htmlFor = key + "-question";
     const question = idle(element("textarea", null, "question-box")); question.id = key + "-question"; question.rows = emergency ? 4 : 3;
     question.placeholder = emergency ? "例如：突然喘、目前生命徵象、氧氣裝置、已做處置與反應…" : "留白可整理今日查房重點；或輸入想確認的趨勢、報告、待辦…";
-    section.append(questionLabel, question);
+    const history=element("div"), shortcuts=element("div",null,"question-shortcuts");
+    history.id=key+"-history";
+    shortcuts.append(idle(button("接著問",key+"-next",()=>continueChat(key,"next"))),
+      idle(button("重新開始",key+"-reset",()=>continueChat(key,"reset"),"quiet")));
+    if(!emergency)shortcuts.append(idle(button("帶入補抓資料",key+"-extra",()=>continueChat(key,"extra"))));
+    section.append(history,shortcuts,questionLabel,question);
     if (!emergency) {
       const medButton=idle(button("整理用藥與抗生素起始日", "med-question", ()=>{
         const instruction="只整理目前用藥。依有紀錄的適應症分組，同組一行，列學名、劑量、途徑、頻次與 PRN 條件，勿臆測用途。另列抗生素、醫囑起始日與首次實際給藥時間，缺漏標未知。停用或狀態不明須分開，不能算入現用。";
         if(question.value.includes(instruction)) return;
         workflow.value="qa";question.value=[question.value.trim(),instruction].filter(Boolean).join("\n");markDraft(key);question.focus();
       },"quiet med-button"));
-      section.append(medButton);
+      const printPrompt=idle(button("產生查房單摘要","sheet-question",()=>{
+        if(question.value.trim()&&!window.confirm("以查房單指令替換目前問題？"))return;
+        workflow.value="qa";
+        question.value="為紙本查房單整理 8 行內的繁體中文摘要，每行一項，無前言、標題符號、表格、來源編號。依原文列今天主要問題、變化、待追報告。感染相關列培養狀態與抗生素醫囑起日，首次給藥另核對。只在有紀錄且相關時列體重、營養與管灌、水分出入、吞嚥嗆咳、利尿劑與管路。現用藥用學名、劑量、途徑、頻次及 PRN 條件，按已知用途分組。略過廠牌、明確停用藥和單純沖管，保留治療性輸液。歷史處方不可當現用，缺漏或矛盾標待核，勿推測或新增醫囑。";
+        markDraft(key);question.focus();
+      },"quiet"));
+      const shortcutsRow=element("div",null,"question-shortcuts");
+      shortcutsRow.append(medButton,printPrompt);section.append(shortcutsRow);
     }
     const actions = element("div", null, "workspace-actions"), buttons = element("div", null, "button-row");
     const prepare = idle(button("預覽並送出", key + "-prepare", () => handlePreview(key, "send"), "primary"));
@@ -354,11 +372,14 @@
       await annotate({note});
       notice("已存入這位病人的本班筆記。","success");
     }).catch(showError),"quiet"));
+    if(!emergency)tools.append(idle(button("選入 AI 查房單","sheet-save",saveSheet)));
     tools.append(citationLabel,noteAnswer,copyAnswer); answerHeading.append(tools);
     const answerStatus = element("p", "尚未生成", "answer-status"), answer = element("article", null, "markdown"); answer.id = key + "-answer"; answer.setAttribute("aria-label", "AI 回答內容");
     answer.append(element("p", "回答會顯示在這裡。", "answer-placeholder"));
     const rawDetails = element("details", null, "answer-raw"), raw = element("pre"); rawDetails.append(element("summary", "Markdown 原文"), raw);
-    answerSection.append(answerHeading, answerStatus, answer, rawDetails); section.append(answerSection);
+    const again=idle(button("接著問",key+"-again",()=>continueChat(key,"next")));
+    again.hidden=true;
+    answerSection.append(answerHeading, answerStatus, answer,again,rawDetails); section.append(answerSection);
     $(key + "-workspace").append(section);
     workspaces[key] = {data, question, workflow, profile, cancel, copyAnswer, citations, answer, raw, answerStatus, draftStatus, privacyStatus, revision: 0, syncedRevision: -1, dirty: false, modified: false, timer: null, pending: Promise.resolve(), answerText: "", answerSignature: ""};
     for (const field of [data, question]) field.addEventListener("input", () => markDraft(key));
@@ -718,6 +739,7 @@
     workspace.answerSignature = signature; workspace.answerText = answer.text || "";
     workspace.answerStatus.textContent = [answerLabels[answer.status] || "尚未生成", answer.model || "", answer.error || ""].filter(Boolean).join(" · ");
     workspace.answerStatus.className = "answer-status " + (answer.status || "idle");
+    $(key+"-again").hidden=answer.status!=="complete";
     workspace.raw.textContent = workspace.answerText;
     if (workspace.answerText) md.render(workspace.answer, workspace.answerText, {hideCitations: !workspace.citations.checked});
     else workspace.answer.replaceChildren(element("p", answer.status === "running" ? "模型正在處理，文字會逐步出現在這裡。" : "回答會顯示在這裡。", "answer-placeholder"));
@@ -792,7 +814,7 @@
         window.clearShift?.();
         for (const key of Object.keys(workspaces)) clearWorkspaceLocal(key);
         for (const input of document.querySelectorAll("input:not([type=checkbox]),textarea")) input.value="";
-        $("patient-list").replaceChildren(); $("overview").replaceChildren();
+        clearSheet(); $("patient-list").replaceChildren(); $("overview").replaceChildren();
         clearField();
         for (const name of ["snapshot","selected-patient","status","list-status","notice-text","field-result"]) setText(name,"");
         state=null; renderedPatients=""; renderedOverview=""; sourceCache.clear(); trendCache.clear();
@@ -840,7 +862,7 @@
     const minutes = state.snapshot_age_minutes;
     setText("snapshot", minutes == null ? "尚未載入這位病人的資料；可直接輸入病況提問" : "資料擷取於 " + minutes + " 分鐘前 · 生命徵象以實際量測時間為準");
     if (state.selected?.encounter_only) setText("snapshot","病歷號與住院序號已核對 · 床位請查原系統 · " + $("snapshot").textContent);
-    if (state.location_unverified) setText("snapshot","床位尚未核對，舊資料已停用。保留的草稿請勿作為本次住院資料。");
+    if (state.location_unverified) setText("snapshot","病人或住院資料待核對，舊資料已停用。保留的草稿請勿作為本次住院資料。");
     $("snapshot").className = state.location_unverified || state.selected?.encounter_only || (minutes != null && minutes >= 15) ? "muted warning" : "muted";
     renderProfiles(state.profiles || []);
     for (const key of Object.keys(workspaces)) {
@@ -850,7 +872,8 @@
       if (ticket && state.drafts[key].revision > ticket.revision) transformedDrafts.delete(key);
       renderAnswer(key, state.answers[key], state.drafts[key].revision);
     }
-    renderPatients(); renderOverview(state.overview);
+    if(!state.patients.length || (state.job?.kind==="search" && epochChanged))clearSheet();
+    renderPatients(); renderOverview(state.overview); renderSheet(); renderHistory();
     window.renderShift(state, {tab:selectTab,miniTrend, run:async (name,payload)=>{
       if(name==="shift_open" && hasDraftEdits() && !window.confirm("打開卡片會取代單床工作區的草稿與回答，確定繼續？")) throw new Error("已保留原工作區。");
       const result=await action(name,payload);
@@ -976,10 +999,11 @@
     const blob = new Blob([content], {type: mime}), url = URL.createObjectURL(blob), anchor = element("a");
     anchor.href = url; anchor.download = String(name).replace(/[\\/]/g, "_"); document.body.append(anchor); anchor.click(); anchor.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
-  async function exportList(kind) {
+  async function exportList(kind, extra={}) {
     if (!window.confirm("匯出檔包含姓名、病歷號與床位。請儲存於院方允許的位置；確認匯出？")) return;
     await exclusive(async () => {
-      const result = await action("export", {kind, confirm: true});
+      if(state.selected_id && $("patient-note").value!==(state.note||""))await annotate({note:$("patient-note").value});
+      const result = await action("export", {kind, confirm: true,...extra});
       const bytes = Uint8Array.from(atob(result.data_base64), char => char.charCodeAt(0));
       download(result.filename, result.mime, bytes);
     });
@@ -1016,6 +1040,142 @@
     promptSelection = $("prompt-workflow").value; $("prompt-editor").value = developer.workingPrompts[promptSelection] || "";
     developerDirty = false; $("developer-editor").hidden = false; updateControls();
   }
+
+  let sheetSignature="", historySignature="";
+  const chosen=new Set(), printBeds=new Map();
+  function clearSheet(){
+    chosen.clear(); printBeds.clear(); sheetSignature=historySignature="";
+    $("sheet-list").replaceChildren(); $("ef-quotes").replaceChildren();
+    setText("extra-info",""); setText("batch-count","");
+    for(const key of Object.keys(workspaces)) $(key+"-history").replaceChildren();
+  }
+  function countChosen(){
+    setText("batch-count","已選 "+chosen.size+" / "+state.patients.length+" 人");
+  }
+  function renderSheet(){
+    const sig=JSON.stringify(state.patients);
+    if(sheetSignature===sig)return;
+    sheetSignature=sig;
+    const rows=state.patients.map(p=>{
+      const row=element("div",null,"sheet-row"),label=element("label");
+      const box=idle(element("input")); box.type="checkbox"; box.checked=chosen.has(p.id);
+      box.addEventListener("change",()=>{if(box.checked)chosen.add(p.id);else chosen.delete(p.id);countChosen();});
+      const info=element("span");info.append(element("strong",p.name||"姓名待核"),document.createElement("br"),element("small",[p.histno,p.age,p.sex].join(" · ")));
+      label.append(box,info);
+      const bed=idle(element("input"));bed.type="text";bed.placeholder="手填列印床位";bed.maxLength=24;
+      bed.autocomplete="off";bed.value=printBeds.get(p.id)||"";bed.setAttribute("aria-label","手填列印床位");
+      bed.addEventListener("input",()=>printBeds.set(p.id,bed.value));
+      const open=idle(button("查看",null,()=>{
+        $("patient-filter").value="";renderPatients();updateControls();
+        [...$("patient-list").querySelectorAll("[data-patient-id]")].find(b=>b.dataset.patientId===p.id)?.click();
+      },"quiet"));
+      const status=p.sheet?"已選入 AI":p.batch||(p.loaded?"已讀取":"待載入");
+      row.append(label,element("span",p.location||"未標床位"),element("small",status,p.loaded?"ready":""),bed,open);
+      return row;
+    });
+    $("sheet-list").replaceChildren(...(rows.length?rows:[element("p","先從左側查詢病人清單。","muted")]));
+    countChosen();
+  }
+  function sheetKeys(){
+    const ids=state.patients.map(p=>p.id).filter(id=>chosen.has(id));
+    if(!ids.length)throw new Error("請先勾選病人。");
+    return ids;
+  }
+  function changeSelection(all){
+    chosen.clear();if(all)for(const p of state.patients)chosen.add(p.id);
+    sheetSignature="";renderSheet();updateControls();
+  }
+  function syncPeriod(){
+    const topic=$("extra-topic").value,months=$("extra-months");
+    months.hidden=topic.startsWith("year-");
+    for(const option of months.querySelectorAll("option"))option.disabled=topic==="labs"&&Number(option.value)>24;
+    if(months.selectedOptions?.[0]?.disabled)months.value="24";
+  }
+  function renderHistory(){
+    const sig=JSON.stringify([state.epoch,state.overview?.coverage,state.turns,state.extra_ready]);
+    if(historySignature===sig)return;
+    historySignature=sig;
+    for(const key of Object.keys(workspaces)){
+      const turns=state.turns?.[key]||[], history=$(key+"-history");
+      history.replaceChildren();
+      $(key+"-next").hidden=$(key+"-reset").hidden=!turns.length;
+      if(turns.length){
+        const details=element("details",null,"past-turns");
+        details.append(element("summary","本頁對話 · 最近 "+turns.length+" 輪節錄"));
+        for(const turn of turns){
+          const answer=element("article",null,"markdown");
+          md.render(answer,turn.answer,{hideCitations:true});
+          details.append(element("strong",turn.question),answer);
+        }
+        history.append(details);
+      }
+    }
+    $("rounding-extra").hidden=!state.extra_ready;
+    $("supplement-panel").hidden=!state.overview||!state.selected?.case_no;
+    const c=state.overview?.coverage||{};
+    const topic=$("extra-topic"), value=topic.value;
+    for(const o of topic.querySelectorAll("[data-year]"))o.remove();
+    for(const year of c.available_lab_years||[]){
+      const option=new Option(year+" 年檢驗及報告","year-"+year);option.dataset.year=year;topic.add(option);
+    }
+    if([...topic.querySelectorAll("option")].some(o=>o.value===value))topic.value=value;
+    syncPeriod();
+    setText("extra-info",(Number.isInteger(c.history_opd)?"門診初讀 "+c.history_opd+" 筆。":"")+"補抓只存本機，原快照時間不變。"+(c.added?"已新增 "+c.added+" 份來源。":"")+
+      (state.extra_ready?"下方可帶入補抓節錄或接著問。":"")+ "門診及歷次紀錄只讀可核對的連結。");
+    const quotes=state.overview?.ef_quotes||[],box=$("ef-quotes");
+    box.replaceChildren();
+    if(quotes.length){
+      const details=element("details");details.open=true;
+      details.append(element("summary","EF 原文 · 依報告日排列，請核對檢查日及方法"));
+      for(const x of quotes)details.append(element("p",x.day+"　"+x.text));
+      box.append(details);
+    }
+  }
+  function continueChat(key,mode){
+    return exclusive(async()=>{
+      const w=workspaces[key];
+      if((w.modified||mode==="reset")&&!window.confirm("這會替換本頁的 AI 資料框。確定繼續？"))return;
+      await flushDraft(key);
+      const epoch=state.epoch,revision=w.revision;
+      await action("followup",{workspace:key,epoch,revision,mode});
+      transformedDrafts.set(key,{epoch,revision});closePreview();await refreshState();
+      w.question.focus();
+      notice(mode==="reset"?"已清除對話並恢復病歷草稿。":mode==="extra"?"這次只帶入補抓節錄。":"這次只帶入最近問答節錄及待用補抓資料。先前回答可能有誤，請核對預覽。","success");
+    }).catch(showError);
+  }
+  function saveSheet(){
+    return exclusive(async()=>{
+      const w=workspaces.rounding;
+      if(w.dirty||state.answers.rounding.status!=="complete"||!w.answerText)throw new Error("請先完成查房摘要。");
+      const text=md.toPlainText(w.answerText,{hideCitations:true});
+      if(!window.confirm("已對照原始病歷、日期、用藥與劑量，將本次回答放入這位病人的 AI 查房單？"))return;
+      await action("sheet_save",{epoch:state.epoch,patient_id:state.selected_id,confirm:true,text});
+      await refreshState();notice("已選入。到「多人查房單」選 AI 整理即可匯出。","success");
+    }).catch(showError);
+  }
+  function sheetExport(ext){
+    const ids=sheetKeys();
+    return exportList($("sheet-mode").value+ext,{patient_ids:ids,epoch:state.epoch,
+      labels:Object.fromEntries(ids.filter(k=>printBeds.get(k)?.trim()).map(k=>[k,printBeds.get(k).trim()]))});
+  }
+  bind("sheet-all",()=>changeSelection(true));bind("sheet-none",()=>changeSelection(false));
+  bind("sheet-txt",()=>sheetExport("txt"));bind("sheet-docx",()=>sheetExport("docx"));
+  bind("batch-stop",()=>exclusive(async()=>{await action("cancel");await refreshState();}));
+  bind("run-batch",()=>exclusive(async()=>{
+    const ids=sheetKeys();
+    if(!window.confirm("依序讀取所選 "+ids.length+" 人中尚未載入者，資料留在本機，不會傳送 AI。繼續？"))return;
+    if(hasDraftEdits()&&ids.includes(state.selected_id)&&(!state.selected?.loaded||state.overview?.coverage?.shift||state.overview?.coverage?.cancelled))throw new Error("目前病人有未完成草稿，請先保存或取消勾選這位。");
+    if($("patient-note").value!==(state.note||""))await annotate({note:$("patient-note").value});
+    await Promise.all(Object.keys(workspaces).map(flushDraft));
+    closePreview();await startJob("batch",{patient_ids:ids,epoch:state.epoch,months:Number($("batch-months").value)},true);
+  }));
+  $("extra-topic").addEventListener("change",syncPeriod);
+  bind("extra-fetch",()=>exclusive(async()=>{
+    if($("patient-note").value!==(state.note||""))await annotate({note:$("patient-note").value});
+    await Promise.all(Object.keys(workspaces).map(flushDraft));closePreview();
+    const choice=$("extra-topic").selectedOptions[0],year=Number(choice.dataset.year)||null;
+    await startJob("supplement",{epoch:state.epoch,months:Number($("extra-months").value),topic:year?"annual":choice.value,history_year:year},true);
+  }));
 
   createWorkspace("rounding"); createWorkspace("emergency");
   selectTab("shift");
@@ -1120,7 +1280,7 @@
     if ((hasDraftEdits() || state.shift.jobs.length) && !window.confirm("重新查詢會清除目前草稿、回答、本班卡片與待辦，確定繼續？")) return;
     const mode=$("search-by").value;
     const payload={mine:mode==="mine",doctor_id:mode==="doctor"?$("doctor-id").value.trim():"",ward:mode==="ward"?$("ward").value.trim():"",histnos:mode==="chart"?$("histnos").value.trim():""};
-    $("patient-filter").value=""; closePreview();selectTab("shift");await startJob("search",payload,true);
+    clearSheet(); $("patient-filter").value=""; closePreview();selectTab("shift");await startJob("search",payload,true);
   }), "submit");
   bind("lookup-selected", () => exclusive(async () => {
     if (!state?.location_unverified || !state.selected_id) return;
@@ -1136,6 +1296,11 @@
     if (Object.values(workspaces).some(workspace => workspace.modified) && !window.confirm("成功載入後會取代兩頁已編輯的資料，問題會保留。確定更新？")) return;
     if ($("patient-note").value !== (state.note||"")) await annotate({note:$("patient-note").value});
     await Promise.all(Object.keys(workspaces).map(flushDraft)); closePreview();
+    const chosenYear=Number($("lookback").selectedOptions[0]?.dataset.year)||null;
+    if(chosenYear && state.selected?.loaded){
+      await startJob("supplement",{epoch:state.epoch,months:12,topic:"annual",history_year:chosenYear},true);
+      return;
+    }
     await startJob("load", {epoch: state.epoch, months: Number($("lookback").value)||state.settings.lab_lookback_months,history_year:Number($("lookback").selectedOptions[0]?.dataset.year)||null}, true);
   }));
   bind("cancel-load", () => exclusive(async () => { await action("cancel"); await refreshState(); }));

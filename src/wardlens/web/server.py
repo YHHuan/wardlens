@@ -28,7 +28,7 @@ _STATIC = {
     "/assets/markdown.js": ("markdown.js", "text/javascript; charset=utf-8"),
 }
 _ACTIONS = frozenset({
-    "login", "search", "annotate", "select", "load", "logout", "draft", "prepare", "repair",
+    "batch", "supplement", "followup", "sheet_save", "login", "search", "annotate", "select", "load", "logout", "draft", "prepare", "repair",
     "review_values", "generate", "cancel", "copy_prompt", "deidentify", "source_detail", "source_search", "trend_detail", "settings", "key_save", "key_delete",
     "personal_build", "personal_get", "personal_download", "oauth", "connection", "developer_get", "developer_save", "models", "pick_model",
     "lock","unlock","activity","shift_enqueue","shift_cancel","shift_open","shift_todo","shift_done",

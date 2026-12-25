@@ -20,7 +20,7 @@ from wardlens import __version__
 from wardlens.config import DEEP_PROFILES, DEFAULT_PROFILES, AppSettings, DeveloperConfigError
 from wardlens.emr.base import EMRError
 from wardlens.emr.demo import DemoEMRAdapter
-from wardlens.emr.field import HINTS, FieldTrace, reason_for
+from wardlens.emr.field import HINTS, ContextError, FieldTrace, reason_for
 from wardlens.emr.vgh import VGHReadOnlyAdapter
 from wardlens.llm.oauth import OpenRouterOAuth
 from wardlens.llm.openrouter import OpenRouterError
@@ -30,9 +30,13 @@ from wardlens.security import personal
 from wardlens.security.deidentify import DataLeakRisk, clean_clinical_headers
 from wardlens.security.outbound import ApprovedPreview, PreviewBlocked, can_review
 from wardlens.security.secrets import CredentialSecretStore, SecretStoreError
+from wardlens.services import continuity
 from wardlens.services.ai import AIWorkflowService, PreparedRequest
 from wardlens.services.clinical_brief import clinical_brief, filtered_bundle
 from wardlens.services.shift import ShiftQueue
+
+_UNVERIFIED = {"transfer","identity","case_changed","name_changed","case_closed","case_multiple",
+               "case_missing","case_format","ambiguous","no_match"}
 
 
 class UserError(ValueError):
@@ -103,6 +107,13 @@ class ClinicalSession:
         self._zdr_catalog = set()
         self._probe = {}
         self._annotations = {}
+        self._batch_status = {}
+        self._sheets = {}
+        self._last_rounds_snapshot = None
+        self._extra_in_draft = False
+        self._turns = {"rounding": [],"emergency": []}
+        self._extra = []
+        self._last_extra = ""
         self._saved_annotations = {}
         self._field_events = {}
         self.trace = FieldTrace()
@@ -145,6 +156,8 @@ class ClinicalSession:
                 "encounter_only": patient.encounter_only,
                 "ward":patient.ward,"bed":patient.bed,"case_no":patient.case_no,
                 "histno": patient.histno, "age": patient.age, "sex": patient.sex,
+                "batch": self._batch_status.get(key,""),
+                "sheet": key in self._sheets and self._sheets[key][0] is self.bundles.get(patient.local_key),
                 "loaded": patient.local_key in self.bundles}
 
     def _age(self, prepared: PreparedRequest | None = None) -> int | None:
@@ -167,6 +180,8 @@ class ClinicalSession:
                 "version": __version__, "epoch": self.epoch, "logged_in": self.adapter.logged_in,
                 "demo": self.settings.demo_mode, "status": self.status, "busy": self.busy,
                 "patients": [self._patient_view(k, p) for k, p in self.patients.items()],
+                "can_print_answer": bool(self.current_bundle and self._last_rounds_snapshot is self.current_bundle),
+                "turns": self._turns, "extra_ready":bool(self._last_extra),
                 "note": self._annotations.get(self.selected_id,{}).get("note",""),
                 "list_status": self.list_status, "selected_id": self.selected_id,
                 "selected": self._patient_view(self.selected_id, self.current_patient) if self.current_patient else None,
@@ -190,6 +205,7 @@ class ClinicalSession:
             self.blocked.pop(name, None)
 
     def _clear(self, *, patients: bool = False) -> None:
+        self._reset_conversation()
         self.epoch += 1
         self._location_unverified = False
         self.drafts = _empty_drafts()
@@ -200,6 +216,8 @@ class ClinicalSession:
         if patients:
             self._private_zip = None
             self._annotations.clear()
+            self._sheets.clear()
+            self._batch_status.clear()
             self.shift.reset()
             self.patients.clear()
             self.bundles.clear()
@@ -216,6 +234,7 @@ class ClinicalSession:
         view = build_rounding_view(bundle, include_content=False)
         brief=clinical_brief(bundle)
         view["clinical"]=brief
+        view["ef_quotes"]=continuity.ef_quotes(bundle)
         view["medications"]=brief["medications"]
         view["warnings"].extend(brief["warnings"])
         for group in ("vitals", "trends"):
@@ -232,7 +251,7 @@ class ClinicalSession:
     def _fetch_progress(self, message: str) -> None:
         with self._lock:
             if not self._closed and self.busy and self.job and self.job["kind"] == "load":
-                self.status = message
+                self.status = getattr(self,"_batch_prefix","")+message
 
     def _redact_inputs(self, data: str, question: str, bundle: PatientBundle | None = None) -> dict:
         bundle = bundle or self.current_bundle
@@ -244,7 +263,15 @@ class ClinicalSession:
                             "replacement_count": sum(len(r.replacements) for r in results),
                             "residual_count": sum(len(r.residual_risks) for r in results)}}
 
+    def _reset_conversation(self):
+        self._last_rounds_snapshot=None
+        self._extra_in_draft=False
+        self._turns={"rounding": [],"emergency": []}
+        self._extra=[]
+        self._last_extra=""
+
     def _fill(self, bundle: PatientBundle) -> None:
+        self._reset_conversation()
         self.overview = self._view(bundle)
         self._location_unverified = False
         header_removals = sum(len(clean_clinical_headers(text)[1]) for record in bundle.records
@@ -285,22 +312,24 @@ class ClinicalSession:
             return str(exc)
         return "操作未完成（WL-WEB-OP）；請重試或使用桌面備援。"
 
-    def _mark_location_unverified(self) -> None:
-        # Preserve the clinician's edits, but retire the previous snapshot
-        # and any approval to use it until a new verification succeeds.
-        self._location_unverified = True
-        self._invalidate()
-        self.overview = None
-        self._trend_rows.clear()
-        self.answers = {name: _empty_answer() for name in self.drafts}
-        if self.current_patient:
-            self.bundles.pop(self.current_patient.local_key, None)
+    def _retire_snapshot(self, key, reason):
+        # Preserve clinician edits, but retire evidence and approvals dependent on this stay.
+        self._sheets.pop(key, None)
+        self._batch_status.pop(key, None)
+        if person := self.patients.get(key):
+            self.bundles.pop(person.local_key, None)
         for task in self.shift.jobs.values():
-            if task.patient_id == self.selected_id and task.status in {"complete", "partial"}:
+            if task.patient_id == key and task.status in {"complete", "partial"}:
                 task.bundle = None
                 task.status = "blocked"
-                task.summary = {"reason": "transfer", "warnings": [HINTS["transfer"]]}
-        self.epoch += 1
+                task.summary = {"reason": reason, "warnings": [HINTS[reason]]}
+        if key == self.selected_id:
+            self._reset_conversation()
+            self._location_unverified = True
+            self._invalidate()
+            self.overview = None
+            self._trend_rows.clear()
+            self.answers = {name: _empty_answer() for name in self.drafts}
 
     def _job(self, kind: str, work, apply=None, *, workspace: str | None = None) -> dict:
         if self.busy or (self.shift.working and kind!="generate"):
@@ -341,8 +370,9 @@ class ClinicalSession:
                             self.trace.add(kind, failure)
                             if kind=="search":
                                 self.list_status="查詢中斷 ["+failure+"] "+HINTS[failure]
-                            elif failure == "transfer":
-                                self._mark_location_unverified()
+                            elif failure in _UNVERIFIED:
+                                self._retire_snapshot(self.selected_id, failure)
+                                self.epoch += 1
                                 message = f"[{failure}] {HINTS[failure]}"
                             elif failure in {"timeout","network","structure","identity"}:
                                 message=f"[{failure}] {HINTS[failure]}"
@@ -357,6 +387,10 @@ class ClinicalSession:
                 with self._lock:
                     self.busy = False
                     if kind == "load":
+                        self._batch_prefix=""
+                        for k,status in self._batch_status.items():
+                            if status=="讀取中":
+                                self._batch_status[k]="未完成"
                         self.shift.start_pending()
                     if self._closed:
                         try:
@@ -396,7 +430,7 @@ class ClinicalSession:
             if name=="lock":
                 self.lock_screen()
                 return {}
-            if self.shift.working and name in {"login","logout","search","load","shift_preferences","shift_purge","oauth","key_save","connection","models","browser_probe","browser_prepare"}:
+            if self.shift.working and name in {"batch","supplement","login","logout","search","load","shift_preferences","shift_purge","oauth","key_save","connection","models","browser_probe","browser_prepare"}:
                 raise UserError("請先完成或取消本班讀取，再更換名單或載入完整資料。",409)
             if name == "cancel":
                 if self.busy and self.job and self.job["kind"] in {"generate", "load"}:
@@ -563,6 +597,213 @@ class ClinicalSession:
             self._fill(self.current_bundle)
         return {}
 
+    def _read_chart(self, patient, year=None):
+        read = getattr(self.adapter, "fetch_rounds", self.adapter.fetch_patient_bundle)
+        return read(patient, history_year=year) if year else read(patient)
+
+    def _selection(self, body):
+        self._require_epoch(body)
+        ids = body.get("patient_ids")
+        if (
+            not isinstance(ids, list)
+            or not ids
+            or any(not isinstance(k, str) or k not in self.patients for k in ids)
+            or len({self.patients[k].histno for k in ids}) != len(ids)
+        ):
+            raise UserError("請勾選清單中的病人，避免重複病歷。")
+        return ids
+
+    def _action_batch(self, body):
+        ids = self._selection(body)
+        if not self.adapter.logged_in:
+            raise UserError("請先登入。")
+        months = _integer(body, "months")
+        if months not in {1, 3, 6, 12, 24}:
+            raise UserError("請選取回溯期間。")
+        targets = []
+        for k in ids:
+            person = self.patients[k]
+            old = self.bundles.get(person.local_key)
+            if not old or old.coverage.get("shift") or old.coverage.get("cancelled"):
+                targets.append((k, person))
+        if not targets:
+            raise UserError("所選資料已在本機。要更新請從個人頁重新載入。")
+        epoch = self.epoch
+        self._batch_prefix = ""
+
+        def work():
+            done = 0
+            for index, (key, p) in enumerate(targets, 1):
+                with self._lock:
+                    if self._closed or epoch != self.epoch or self._cancel.is_set():
+                        break
+                    self._batch_status[key] = "讀取中"
+                    self._batch_prefix = f"依序讀取 {index} / {len(targets)} · "
+                    self.status = self._batch_prefix
+                try:
+                    if hasattr(self.adapter, "fetch_rounds"):
+                        bundle = self.adapter.fetch_rounds(p, months=months)
+                    else:
+                        bundle = self._read_chart(p)
+                    got = bundle.patient
+                    if (
+                        got.histno != p.histno
+                        or not got.case_no
+                        or (p.case_no and got.case_no != p.case_no)
+                        or (p.name and got.name and p.name != got.name)
+                    ):
+                        raise ContextError("identity")
+                    with self._lock:
+                        if self._closed or epoch != self.epoch:
+                            break
+                        if self._cancel.is_set() or bundle.coverage.get("cancelled"):
+                            self._batch_status[key] = "已停止"
+                            break
+                        self._sheets.pop(key, None)
+                        self.patients[key] = got
+                        self.bundles[got.local_key] = bundle
+                        self._batch_status[key] = "已讀取" if bundle.records else "未取得明細"
+                        if (
+                            bundle.coverage.get("report_details_complete") is False
+                            or bundle.coverage.get("lab_categories_complete") is False
+                        ):
+                            self._batch_status[key] = "部分讀取"
+                        for task in self.shift.jobs.values():
+                            if task.patient_id == key and not task.patient.case_no:
+                                task.patient = got
+                        if key == self.selected_id:
+                            self._fill(bundle)
+                        done += 1
+                except (EMRError, TimeoutError) as exc:
+                    with self._lock:
+                        if self._closed or epoch != self.epoch:
+                            break
+                        reason = reason_for(exc)
+                        if reason in _UNVERIFIED:
+                            self._retire_snapshot(key, reason)
+                        self._batch_status[key] = "停止 · " + reason
+                        self.trace.add("load", reason)
+                    if reason in {"login", "network", "timeout", "limit", "cancelled"}:
+                        break
+            return {
+                "text": f"已讀取 {done} / {len(targets)} 人，已在本機的資料未重抓。請逐人核對缺漏。"
+            }
+
+        return self._job("load", work)
+
+    def _action_supplement(self, body):
+        self._require_epoch(body)
+        base = self.current_bundle
+        if not base or not base.patient.case_no or not self.adapter.logged_in:
+            raise UserError("請先載入已核對住院序號的病人。")
+        topic = _text(body, "topic", 24)
+        months = _integer(body, "months")
+        year = body.get("history_year")
+        if topic not in {
+            "ct",
+            "echo",
+            "opd",
+            "medication",
+            "admission",
+            "progress",
+            "reports",
+            "labs",
+            "annual",
+        } or months not in (1, 3, 6, 12, 24, 36, 60):
+            raise UserError("請選擇補抓項目與期間。")
+        if topic == "labs" and months > 24:
+            raise UserError("超過兩年的檢驗，請從院內提供的年度逐年補抓。")
+        if topic == "annual":
+            if type(year) is not int or year not in base.coverage.get("available_lab_years", []):
+                raise UserError("請選取本次院內頁面提供的檢驗年度。")
+        elif year is not None:
+            raise UserError("年度設定不符。")
+
+        def work():
+            if isinstance(self.adapter, DemoEMRAdapter):
+                return continuity.demo_history(base.patient, topic)
+            return self.adapter.fetch_rounds(
+                base.patient,
+                topic=topic,
+                months=months,
+                history_year=year,
+                existing=tuple(base.records),
+            )
+
+        def apply(extra):
+            if self._cancel.is_set() or extra.coverage.get("cancelled"):
+                return {}
+            try:
+                merged, added = continuity.merge_records(base, extra)
+            except ValueError as exc:
+                raise ContextError("identity") from exc
+            self.patients[self.selected_id] = merged.patient
+            self.bundles[merged.patient.local_key] = merged
+            self.overview = self._view(merged)
+            self._invalidate()
+            self.epoch += 1
+            self._sheets.pop(self.selected_id, None)
+            self._extra_in_draft = False
+            self._extra.extend(added)
+            self._last_extra = continuity.history_excerpt(self._extra)
+            self.trace.add("load", "ok", read=len(added), warnings=len(extra.warnings), has_case=1)
+            message = f"新增 {len(added)} 份來源（含索引）。原有資料與時間保留。"
+            if self._last_extra:
+                message += "可按「帶入補抓資料」或「接著問」。"
+            if extra.warnings or not added:
+                message += "部分來源可能缺漏，請核對原文。"
+            return {"text": message}
+
+        return self._job("load", work, apply)
+
+    def _action_followup(self, body):
+        name = self._workspace(body)
+        mode = body.get("mode")
+        turns = self._turns[name]
+        draft = self.drafts[name]
+        if mode == "reset":
+            turns.clear()
+            data = (
+                self.ai.builder.editor_context(
+                    filtered_bundle(self.current_bundle, collapse_saline=name == "rounding")
+                )
+                if self.current_bundle
+                else ""
+            )
+        elif mode == "next" and turns:
+            data = continuity.followup_text(turns, self._last_extra if name == "rounding" else "")
+        elif mode == "extra" and self._last_extra and name == "rounding":
+            data = self._last_extra
+        else:
+            raise UserError("目前沒有可接續的問答或補充明細。")
+        if name == "rounding":
+            self._extra_in_draft = bool(self._last_extra)
+        draft.update(self._redact_inputs(data, draft["question"] if mode == "extra" else ""))
+        if name == "rounding" and mode != "reset":
+            draft["workflow"] = "qa"
+        draft["revision"] += 1
+        self.answers[name] = _empty_answer()
+        self._invalidate(name)
+        return {}
+
+    def _action_sheet_save(self, body):
+        self._require_epoch(body)
+        if (
+            not self.current_bundle
+            or self._last_rounds_snapshot is not self.current_bundle
+            or not self.current_patient.case_no
+            or self.answers["rounding"]["status"] != "complete"
+            or body.get("patient_id") != self.selected_id
+            or body.get("confirm") is not True
+        ):
+            raise UserError("請先完成並核對此病人的查房回答。")
+        text=_text(body,"text",2400).strip()
+        if not text:
+            raise UserError("查房摘要不可空白。")
+        self._sheets[self.selected_id]=(self.current_bundle,text)
+        return {}
+
+
     def _action_load(self, body: dict) -> dict:
         self._require_epoch(body)
         if not self.current_patient or not self.adapter.logged_in:
@@ -588,6 +829,8 @@ class ClinicalSession:
             for task in self.shift.jobs.values():
                 if task.patient_id==self.selected_id and not task.patient.case_no:
                     task.patient=bundle.patient
+            self._sheets.pop(self.selected_id,None)
+            self._batch_status.pop(self.selected_id,None)
             self.patients[self.selected_id]=bundle.patient
             self.bundles[bundle.patient.local_key] = bundle
             self._fill(bundle)
@@ -595,8 +838,7 @@ class ClinicalSession:
             self.epoch += 1
             return {"partial": bool(bundle.coverage.get("cancelled"))}
 
-        return self._job("load", lambda: self.adapter.fetch_patient_bundle(patient,history_year=year)
-                         if year else self.adapter.fetch_patient_bundle(patient), apply)
+        return self._job("load", lambda: self._read_chart(patient,year), apply)
 
     def _action_draft(self, body: dict) -> dict:
         name = self._workspace(body, exact_revision=False)
@@ -796,6 +1038,14 @@ class ClinicalSession:
             with self._lock:
                 if not self._closed and self.epoch == epoch:
                     self.answers[name]["status"] = "cancelled" if self._ai_cancel.is_set() else "complete"
+                    if self.answers[name]["status"]=="complete" and self.answers[name]["text"].strip():
+                        continuity.remember(self._turns[name],prepared,self.answers[name]["text"])
+                        if name=="rounding":
+                            self._last_rounds_snapshot=self.current_bundle
+                        if name=="rounding" and self._extra_in_draft:
+                            self._extra_in_draft=False
+                            self._last_extra=""
+                            self._extra=[]
             return {}
 
         return self._job("generate", work, workspace=name)
@@ -965,11 +1215,32 @@ class ClinicalSession:
             raise UserError("請確認將可識別清單匯出到院方允許的位置。", 403)
         kind = body.get("kind")
         patients = list(self.patients.values())
-        if kind == "docx":
-            from wardlens.services.export import export_patient_list_docx
+        if kind in {"docx","txt","ai_docx","ai_txt"}:
+            from wardlens.services.export import export_patient_list_docx, rounds_text
+
+            keys=self._selection(body) if "patient_ids" in body else list(self.patients)
+            ai=kind.startswith("ai_")
+            labels=body.get("labels",{})
+            if not isinstance(labels,dict) or any(k not in keys or not isinstance(v,str) or len(v)>24 or not v.isprintable() for k,v in labels.items()):
+                raise UserError("列印床號格式不符。")
+            patients=[self.patients[k] for k in keys]
+            extras={}
+            for key,p in zip(keys,patients,strict=True):
+                saved=self._sheets.get(key)
+                tasks=[t["text"] for job in self.shift.jobs.values()
+                       if job.patient_id==key and job.patient.case_no==p.case_no and p.case_no
+                       for t in job.todos if not t["done"]]
+                extras[p.local_key]={"label":labels.get(key,""),"tasks":tasks,
+                    "note":self._annotations.get(key,{}).get("note",""),
+                    "ai":saved[1] if ai and saved and saved[0] is self.bundles.get(p.local_key) else ""}
+            kind=kind.removeprefix("ai_")
+            if kind=="txt":
+                text=rounds_text(patients,self.bundles,extras,ai)
+                return {"filename":"WardLens_rounds.txt","mime":"text/plain",
+                        "data_base64":base64.b64encode(text.encode("utf-8-sig")).decode("ascii")}
 
             stream = io.BytesIO()
-            export_patient_list_docx(patients, self.bundles, stream)
+            export_patient_list_docx(patients, self.bundles, stream, extras=extras,ai=ai)
             data = stream.getvalue()
             mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         elif kind == "csv":

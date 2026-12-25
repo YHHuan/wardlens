@@ -109,12 +109,44 @@
         <nav class="tabs" aria-label="工作區">
           <button type="button" data-tab="shift" class="active" aria-current="page">本班工作台</button>
           <button type="button" data-tab="rounding">查房前整理</button>
+          <button type="button" data-tab="sheet">多人查房單</button>
           <button type="button" data-tab="emergency">急症處置</button>
           <button type="button" data-tab="settings">設定</button>
           <button type="button" data-tab="browser">院內測試</button>
         </nav>
         <section id="tab-shift" class="tab-panel"><div id="shiftRoot"></div></section>
+        <section id="tab-sheet" class="tab-panel" hidden>
+          <section class="brief-section rounds-sheet">
+            <div class="section-heading"><div><h2>多人查房單</h2><p class="muted">用病歷號核對本次住院。依序抓取，已載入者略過。資料只留在本機本班，重新查詢前請先匯出。</p></div><strong id="batch-count"></strong></div>
+            <div class="button-row sheet-bar">
+              <button id="sheet-all" data-idle>全選</button><button id="sheet-none" data-idle>取消全選</button>
+              <label>回溯 <select id="batch-months" data-idle><option value="1">1 個月</option><option value="3">3 個月</option><option value="6">6 個月</option><option value="12">1 年</option><option value="24">2 年</option></select></label>
+              <button id="run-batch" class="primary" data-idle>依序載入所選</button><button id="batch-stop" hidden>停止載入</button>
+            </div>
+            <div id="sheet-list"></div>
+            <div class="sheet-bottom">
+              <div><h3>列印所選病人</h3><p class="muted">手填床位只用於這次匯出。AI 版使用逐人核對過的摘要，未選入者會標示並使用本機版。</p></div>
+              <div class="button-row"><select id="sheet-mode" aria-label="查房單版本" data-idle><option value="">本機整理</option><option value="ai_">AI 整理</option></select>
+                <button id="sheet-txt" data-idle>純文字</button><button id="sheet-docx" class="primary" data-idle>匯出 Word</button></div>
+            </div>
+          </section>
+        </section>
         <section id="tab-rounding" class="tab-panel" hidden>
+          <section id="supplement-panel" class="brief-section" hidden>
+            <div class="button-row">
+              <strong>補抓歷史</strong>
+              <select id="extra-topic" aria-label="補抓項目" data-idle>
+                <option value="echo">心臟超音波 / EF</option><option value="ct">CT 報告</option><option value="opd">門診紀錄</option>
+                <option value="admission">歷次入院紀錄</option><option value="progress">本次住院病程</option>
+                <option value="medication">歷次用藥紀錄</option><option value="labs">累積檢驗</option><option value="reports">一般報告</option>
+              </select>
+              <select id="extra-months" aria-label="補抓期間" data-idle><option value="1">1 個月</option><option value="3">3 個月</option><option value="6">6 個月</option><option value="12">1 年</option><option value="24">2 年</option><option value="36" selected>3 年</option><option value="60">5 年</option></select>
+              <button id="extra-fetch" data-idle>補抓並保留原資料</button>
+            </div>
+            <small id="extra-info" class="muted"></small>
+            <div id="ef-quotes"></div>
+          </section>
+
           <div id="overview" class="overview"><div class="empty-state"><h2>先看變化，再決定要問什麼</h2><p>載入病人後，這裡會整理生命徵象、待辦與檢驗趨勢。WBC、Hb、PLT 優先顯示，詳細時間和來源可展開。</p></div></div>
           <div id="rounding-workspace"></div>
         </section>

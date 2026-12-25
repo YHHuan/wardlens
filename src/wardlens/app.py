@@ -671,7 +671,7 @@ class WardLensApp:
         self.settings.save()
 
         def task() -> PatientBundle:
-            return self.adapter.fetch_patient_bundle(patient)
+            return getattr(self.adapter, "fetch_rounds", self.adapter.fetch_patient_bundle)(patient)
 
         def success(bundle: PatientBundle) -> None:
             self.bundles[patient.local_key] = bundle

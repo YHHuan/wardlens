@@ -567,3 +567,155 @@ def test_encounter_only_view_and_exports_do_not_assert_roster_bed(session, monke
         assert original.location not in content.decode("utf-8-sig")
     session.action("select", {"epoch": session.epoch, "patient_id": "patient-1"})
     assert session.state()["selected"]["encounter_only"]
+
+
+def test_sequential_batch_skips_existing_continues_after_identity_failure(session):
+    from dataclasses import replace
+
+    choose_demo(session)
+    old = session.adapter.fetch_patient_bundle
+    order = []
+
+    def read(p):
+        order.append(p.histno)
+        if p is session.patients["patient-2"]:
+            return PatientBundle(replace(p, case_no="WRONG"))
+        return old(p)
+
+    session.adapter.fetch_patient_bundle = read
+    ids = list(session.patients)[:6]
+    body = {"epoch": session.epoch, "patient_ids": ids, "months": 1}
+    session.action("batch", body)
+    finish(session)
+    assert order == [session.patients[k].histno for k in ids]
+    assert len(session.bundles) == 5
+    assert session.current_bundle and session.state()["patients"][1]["batch"].endswith("identity")
+    session.action("batch", {**body, "epoch": session.epoch})
+    finish(session)
+    assert len(order) == 7 and not session.ai.client.calls
+    session.action("logout", {})
+    assert not session.bundles and not session._batch_status
+
+
+def test_batch_stop_keeps_previous_reads(session):
+    choose_demo(session)
+    event = threading.Event()
+    old = session.adapter.fetch_patient_bundle
+    calls = []
+
+    def read(p):
+        calls.append(p.histno)
+        if len(calls) == 2:
+            event.set()
+            assert session._cancel.wait(2)
+        return old(p)
+
+    session.adapter.fetch_patient_bundle = read
+    session.action(
+        "batch", {"epoch": session.epoch, "patient_ids": list(session.patients), "months": 3}
+    )
+    assert event.wait(2)
+    session.action("cancel", {})
+    for _ in range(100):
+        if not session.busy:
+            break
+        time.sleep(0.01)
+    assert session.job["status"] == "cancelled" and len(calls) == 2 and len(session.bundles) == 1
+
+
+def test_follow_up_context_reuses_reviewed_turns_and_only_added_sources(session):
+    choose_demo(session)
+    session.action("load", {"epoch": session.epoch, "months": 3})
+    finish(session)
+    original = session.current_bundle
+    session.action(
+        "generate", preview(session, data="ORIGINAL-SNAPSHOT", question="First question?")
+    )
+    finish(session)
+    assert len(session.state()["turns"]["rounding"]) == 1
+    assert not session.state()["turns"]["emergency"]
+    for _ in range(2):
+        session.action("supplement", {"epoch": session.epoch, "topic": "echo", "months": 60})
+        finish(session)
+    assert session.current_bundle.fetched_at == original.fetched_at
+    assert len(session.current_bundle.records) == len(original.records) + 2
+    assert len(session.ai.client.calls) == 1
+    assert session.state()["extra_ready"]
+    session.action(
+        "followup",
+        {
+            "epoch": session.epoch,
+            "workspace": "rounding",
+            "revision": session.drafts["rounding"]["revision"],
+            "mode": "next",
+        },
+    )
+    context = session.drafts["rounding"]["data"]
+    assert all(x in context for x in ("First question", "中文輸出", "LVEF 52%"))
+    assert all(
+        x not in context
+        for x in ("ORIGINAL-SNAPSHOT", "ceftriaxone", session.current_patient.histno)
+    )
+    session.action("generate", preview(session, data=context, question="Second question?"))
+    finish(session)
+    assert len(session.state()["turns"]["rounding"]) == 2
+    assert not session.state()["extra_ready"]
+    session.action("select", {"patient_id": "patient-2", "epoch": session.epoch})
+    assert "First question" not in str(session.state())
+    assert not session.state()["turns"]["rounding"]
+
+
+@pytest.mark.parametrize("failure", [True, False])
+def test_invalid_or_cancelled_turn_not_reused(session, failure):
+    choose_demo(session)
+    session.ai.client.failure = failure
+    if not failure:
+        session.ai.client.wait = threading.Event()
+    session.action("generate", preview(session))
+    if not failure:
+        session.action("cancel", {})
+    for _ in range(100):
+        if not session.busy:
+            break
+        time.sleep(0.01)
+    assert not session.busy and not session.state()["turns"]["rounding"]
+
+
+def test_sheet_label_and_ai_review_are_local_and_snapshot_bound(session):
+    choose_demo(session)
+    session.action("load", {"epoch": session.epoch, "months": 3})
+    finish(session)
+    key = session.selected_id
+    session.action("annotate", {"epoch": session.epoch, "patient_id": key, "note": "Round note"})
+
+    def export(kind):
+        payload = {
+            "epoch": session.epoch,
+            "kind": kind,
+            "patient_ids": [key],
+            "labels": {key: "Z-01"},
+            "confirm": True,
+        }
+        return base64.b64decode(session.action("export", payload)["data_base64"]).decode(
+            "utf-8-sig"
+        )
+
+    assert "未選入 AI" in export("ai_txt")
+    session.action("generate", preview(session))
+    finish(session)
+    session.action(
+        "sheet_save",
+        {"epoch": session.epoch, "patient_id": key, "confirm": True, "text": "中文輸出"},
+    )
+    plain = export("txt")
+    assert "中文輸出" in export("ai_txt") and "中文輸出" not in plain
+    assert (
+        "Round note" in plain
+        and "Z-01（手填）" in plain
+        and "ceftriaxone" in plain
+        and "WBC" in plain
+    )
+    assert session.current_patient.location != "Z-01" and "測試乙" not in plain
+    session.action("load", {"epoch": session.epoch, "months": 1})
+    finish(session)
+    assert "中文輸出" not in export("ai_txt")

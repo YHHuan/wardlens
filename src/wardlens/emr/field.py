@@ -45,6 +45,10 @@ HINTS = {
 }
 
 SOURCES = {
+    "history_opd": "門診紀錄",
+    "history_admission": "歷次入院",
+    "history_medication": "歷次用藥",
+    "history_progress": "住院病程",
     "profile": "基本資料",
     "vital_signs": "生命徵象",
     "medication": "用藥",

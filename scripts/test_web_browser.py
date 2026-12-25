@@ -214,6 +214,20 @@ def main():
             assert js("return document.querySelector('#emergency-answer').textContent.includes('CRP 下降')") is False
             print("PASS separate emergency workspace and clearing both workspaces on patient switch")
 
+            click('[data-tab="sheet"]')
+            click("#sheet-all")
+            click("#run-batch")
+            web.call("POST", session + "/alert/accept", {})
+            until("document.querySelectorAll('.sheet-row .ready').length===18 && !document.querySelector('#run-batch').disabled","Batch failed")
+            click(".sheet-row button")
+            until("!document.querySelector('#supplement-panel').hidden","Chart not opened")
+            click("#extra-fetch")
+            until("document.querySelectorAll('#ef-quotes p').length===2","Echo history missing")
+            click("#rounding-extra")
+            until("document.querySelector('#rounding-data').value.includes('LVEF')","Missing supplemental context")
+            assert "ceftriaxone" not in js("return document.querySelector('#rounding-data').value")
+            assert provider.calls == 2
+            print("PASS 18-person batch and echo history without sending to AI")
             web.call("POST", session + "/window/rect", {"width": 720, "height": 900})
             assert js("return document.documentElement.scrollWidth <= innerWidth")
             web.call("POST", session + "/refresh", {})

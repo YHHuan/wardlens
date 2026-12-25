@@ -570,6 +570,22 @@ class VGHReadOnlyAdapter:
             raise IncompleteFetchError("無效的歷史年度，請選擇院內提供的選項。")
         return self._read_bundle(patient, history_year=history_year)
 
+    def fetch_rounds(self, patient, *, history_year=None, topic="", months=None, existing=()):
+        """Chart-based full reads. Bed-dependent actions use fetch_shift instead."""
+        if history_year is not None and (
+            type(history_year) is not int
+            or not 1900 <= history_year < datetime.now(EMR_TIMEZONE).year
+        ):
+            raise IncompleteFetchError("無效的歷史年度。")
+        return self._read_bundle(
+            patient,
+            history_year=history_year,
+            by_chart=True,
+            topic=topic,
+            months_override=months,
+            existing=existing,
+        )
+
     def fetch_shift(
         self,
         patient: PatientSummary,
@@ -588,6 +604,10 @@ class VGHReadOnlyAdapter:
         patient: PatientSummary,
         *,
         shift: bool = False,
+        by_chart: bool = False,
+        topic: str = "",
+        months_override: int | None = None,
+        existing: tuple = (),
         history_year: int | None = None,
         urgent: bool = False,
         on_vitals: Callable[[PatientBundle], None] | None = None,
@@ -595,7 +615,7 @@ class VGHReadOnlyAdapter:
     ) -> PatientBundle:
         self._require_login()
         months = 1 if shift else max(1, min(int(self.settings.lab_lookback_months), 24))
-        bundle = PatientBundle(patient=patient, lookback_months=months)
+        bundle = PatientBundle(patient=patient, lookback_months=months_override or months)
         bundle.coverage["cancelled"] = False
         if history_year is not None:
             bundle.lookback_months = None
@@ -631,6 +651,8 @@ class VGHReadOnlyAdapter:
                     report_details_complete=False,
                 )
                 self._should_yield = should_yield if not urgent else None
+            elif by_chart:
+                patient = self._verify_context(patient, budget, shift=False, by_chart=True)
             else:
                 patient = self._enter_patient_context(patient, budget) or patient
             case_no = patient.case_no
@@ -738,6 +760,8 @@ class VGHReadOnlyAdapter:
                     if urgent
                     else "近期卡限血球、生化首頁及近三日重點報告，非完整病史。"
                 )
+            if topic:
+                specs = []
             for source_type, title, url, preferred_link_title, expected_id in specs:
                 # Some wards expose SMAC and chemistry as distinct categories.
                 # Only use additional routes actually in this chart's menus.
@@ -795,7 +819,16 @@ class VGHReadOnlyAdapter:
                     failed_types.add(source_type)
                     self.trace.add(source_type, reason_for(exc))
                     bundle.warnings.append(f"{title}：{self._safe_error(exc)}")
-            if shift:
+            if by_chart and (not topic or topic in ("opd", "admission", "medication", "progress")):
+                from wardlens.emr.supplement import read_notes
+
+                read_notes(self, bundle, budget, topic or "opd", existing, initial=not topic)
+            if topic:
+                if topic in ("reports", "ct", "echo", "annual"):
+                    self._fetch_report_history(bundle, budget, topic=topic, existing=existing)
+                if topic in ("labs", "annual"):
+                    self._fetch_lab_history(bundle, budget)
+            elif shift:
                 if not urgent:
                     self._fetch_report_history(bundle, budget, recent=True)
             else:
@@ -847,8 +880,10 @@ class VGHReadOnlyAdapter:
             )
         if shift:
             bundle.coverage.update(failed_sources=sorted(failed_types), requests=budget.used)
-        if not bundle.records and not (
-            bundle.coverage.get("cancelled") or bundle.coverage.get("yielded")
+        if (
+            not topic
+            and not bundle.records
+            and not (bundle.coverage.get("cancelled") or bundle.coverage.get("yielded"))
         ):
             raise ContextError("empty")
         if "vital_signs" in failed_types:
@@ -1020,7 +1055,13 @@ class VGHReadOnlyAdapter:
         return warnings
 
     def _fetch_report_history(
-        self, bundle: PatientBundle, budget: _RequestBudget, *, recent: bool = False
+        self,
+        bundle: PatientBundle,
+        budget: _RequestBudget,
+        *,
+        recent: bool = False,
+        topic="",
+        existing=(),
     ) -> None:
         """Exhaust returned annual index pages, then every safe report detail."""
         end = bundle.fetched_at.astimezone(EMR_TIMEZONE).date()
@@ -1030,6 +1071,13 @@ class VGHReadOnlyAdapter:
         selected_year = bundle.coverage.get("selected_year")
         if selected_year:
             start, end = date(selected_year, 1, 1), date(selected_year, 12, 31)
+        from wardlens.emr.supplement import matches_report
+
+        known = {
+            r.source_record_id
+            for r in existing
+            if r.source_type == "report" and r.status == "final"
+        }
         candidates: dict[str, tuple[datetime | None, str, str]] = {}
         seen_rows: set[str] = set()
         unknown_dates = 0
@@ -1190,6 +1238,13 @@ class VGHReadOnlyAdapter:
                                         second=int(clock[3] or 0),
                                     )
                                     precision = "second" if clock[3] is not None else "minute"
+                        if topic in {"ct", "echo"} and not matches_report(
+                            topic,
+                            " ".join(
+                                value for i, value in enumerate(cells) if i not in private_columns
+                            ),
+                        ):
+                            continue
                         filtered = "\t".join(
                             value for i, value in enumerate(cells) if i not in private_columns
                         )
@@ -1238,7 +1293,11 @@ class VGHReadOnlyAdapter:
                                 rejected = True
                                 continue
                             valid = True
-                            candidates.setdefault(detail_url, (when, title, precision))
+                            if (
+                                sha256(canonical_url(detail_url).encode()).hexdigest()[:20]
+                                not in known
+                            ):
+                                candidates.setdefault(detail_url, (when, title, precision))
                         if not valid or rejected:
                             coverage["report_skipped"] += 1
                         if rejected:
@@ -1257,7 +1316,8 @@ class VGHReadOnlyAdapter:
                         source_record_id=sha256(canonical_url(page.url).encode()).hexdigest()[:20],
                         status="index_only" if parsed_rows else "empty_unverified",
                     )
-                    self._add_checked_record(bundle, record)
+                    if not topic or len(lines) > int(bool(headers)):
+                        self._add_checked_record(bundle, record)
                     if not parsed_rows or TRUNCATION_MARKER in record.content:
                         discovery_complete = False
                     links, rejected = pagination_urls(soup, page.url, bundle.patient.histno)
@@ -1723,7 +1783,12 @@ class VGHReadOnlyAdapter:
         return current
 
     def _verify_context(
-        self, patient: PatientSummary, budget: _RequestBudget, *, shift: bool
+        self,
+        patient: PatientSummary,
+        budget: _RequestBudget,
+        *,
+        shift: bool,
+        by_chart: bool = False,
     ) -> PatientSummary:
         if shift and not (patient.bed and patient.ward):
             raise ContextError("location_missing")
@@ -1786,6 +1851,18 @@ class VGHReadOnlyAdapter:
         # ward or encounter. It cannot prove a transfer or a bed assignment.
         unstructured = unstructured_chart_bed(current)
         encounter_only = unstructured and not shift
+        if by_chart:
+            # A location discrepancy must never override an identity discrepancy.
+            encounter_only = (
+                not (
+                    patient.bed
+                    and patient.ward
+                    and (patient.ward, patient.bed) == (current.ward, current.bed)
+                )
+                or unstructured
+            )
+            if encounter_only:
+                current = replace(current, ward="", bed="")
         if unstructured:
             self.trace.add("context", "bed_unstructured")
             current = replace(current, bed="")
@@ -1817,7 +1894,7 @@ class VGHReadOnlyAdapter:
         if patient.case_no and patient.case_no != case_no:
             self.field_counts["context_mismatch"] += 1
             raise ContextError("case_changed" if case_no else selector_reason)
-        if not case_no and (shift or encounter_only):
+        if not case_no and (by_chart or shift or encounter_only):
             self.field_counts["context_mismatch"] += 1
             raise ContextError(selector_reason)
         if case_no and not patient.case_no:
@@ -1942,7 +2019,8 @@ class VGHReadOnlyAdapter:
         histno = self._result_histno or query.get("histno", [""])[0]
         detail_request = report_detail_url(url, url, histno) is not None
         result_request = query.get("action", [""])[0].lower() in {"findres", "findresd"}
-        protected = detail_request or result_request
+        note_request = getattr(self, "_note_request", False)
+        protected = detail_request or result_request or note_request
         try:
             for hop in range(6):
                 self._check_cancelled()
@@ -1954,6 +2032,8 @@ class VGHReadOnlyAdapter:
                     timeout=(4, 8) if self._shift_read else (10, 45),
                     allow_redirects=not protected,
                 )
+                if note_request and response.status_code in {404,405}:
+                    raise InterfaceChangedError("本頁未提供病歷明細。")
                 response.raise_for_status()
                 if not protected or response.status_code not in {301, 302, 303, 307, 308}:
                     break
@@ -1961,7 +2041,7 @@ class VGHReadOnlyAdapter:
                 if self._looks_like_login("", target):
                     self._discard_session()
                     raise LoginError("院內登入 session 已逾時，請重新登入。")
-                allowed = (
+                allowed = not note_request and (
                     same_report_identity(original_url, target, histno)
                     if detail_request
                     else same_result_scope(original_url, target, histno)
@@ -1986,10 +2066,16 @@ class VGHReadOnlyAdapter:
         if not same_origin_https(response.url, self.allowed_hosts):
             self._discard_session()
             raise LoginError("院內請求被導向非允許網域；已停止並丟棄 session。")
-        if protected and not (
-            same_report_identity(original_url, response.url, histno)
-            if detail_request
-            else same_result_scope(original_url, response.url, histno)
+        if note_request and canonical_url(original_url) != canonical_url(response.url):
+            raise InterfaceChangedError("病歷回應範圍不符。")
+        if (
+            protected
+            and not note_request
+            and not (
+                same_report_identity(original_url, response.url, histno)
+                if detail_request
+                else same_result_scope(original_url, response.url, histno)
+            )
         ):
             raise InterfaceChangedError("檢驗／報告回應離開已核對的唯讀病人範圍。")
         text = self._decode(response)

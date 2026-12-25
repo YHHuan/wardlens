@@ -753,3 +753,119 @@ def test_bed_workflows_require_independent_current_ward_even_after_person_read(l
         verify()
     assert e.value.reason == "transfer"
     assert [a for a, _ in h.calls] == ["findPatient", "findPatient"]
+
+
+class HistoryHospital(FakeHospital):
+    def get(self, url, **kwargs):
+        q = parse_qs(urlparse(url).query)
+        op = q["action"][0]
+        today = datetime.now(EMR_TIMEZONE).date()
+        if op == "findOpd":
+            links = "".join(
+                f'<tr><td><a href="?action=findOpdDetail&histno={chart}&seq={seq}">{today.year - drop}-01-01</a></td></tr>'
+                for seq, (drop, chart) in enumerate(
+                    [(0, "99999999"), (1, PATIENT.histno), (2, PATIENT.histno), (0, PATIENT.histno)]
+                )
+            )
+            html = f'<table><tbody id="list">{links}</tbody></table>'
+        elif op == "findOpdDetail":
+            assert kwargs["allow_redirects"] is False
+            assert q["histno"] == [PATIENT.histno]
+            html = "<pre>Outpatient visit " + q["seq"][0] + "</pre>"
+        elif op == "findRes" and "tmonth" in q:
+            year = q["tmonth"][0]
+            if int(year) == today.year - 5:
+                year = str(today.year - 6)
+            rows = "".join(
+                f'<tr><td><a href="?action=findRes&report={kind}{year}">{name}</a></td><td>{year}-01-01</td></tr>'
+                for kind, name in [("e", "Echo"), ("c", "Chest CT"), ("w", "WBC")]
+            )
+            html = f'<table id="reslist"><tr><th>項目</th><th>報告日期</th></tr>{rows}</table>'
+        elif op == "findRes":
+            html = "<pre>Final report\nLVEF 50–55% (Simpson)</pre>"
+        else:
+            return super().get(url, **kwargs)
+        self.calls.append((op, q))
+        r = requests.Response()
+        r.url, r.status_code, r.encoding, r._content = url, 200, "utf-8", html.encode()
+        return r
+
+
+@pytest.mark.parametrize("ward,bed", [("B01", "22"), ("", ""), ("A12", "6"), ("", "A1208")])
+def test_chart_rounds_never_require_location_and_take_two_recent_opd(adapter, ward, bed):
+    h = adapter.session = HistoryHospital()
+    h.patients = [replace(PATIENT, ward=ward, bed=bed, case_no="")]
+    result = adapter.fetch_rounds(replace(PATIENT, case_no=""))
+    assert result.patient.encounter_only and result.patient.case_no == PATIENT.case_no
+    assert [r.content for r in result.records_of("history_opd")] == [
+        "Outpatient visit 3",
+        "Outpatient visit 1",
+    ]
+    assert len([a for a, q in h.calls if a == "findPatient"]) == 1
+    h.calls.clear()
+    more = adapter.fetch_rounds(result.patient, topic="opd", months=60, existing=result.records)
+    assert [r.content for r in more.records] == ["Outpatient visit 2"]
+    assert not any(a in {"findRes", "findTpr", "findAdm", "findResd"} for a, q in h.calls)
+
+
+@pytest.mark.parametrize("topic,kind", [("echo", "e"), ("ct", "c")])
+def test_selective_report_supplement(adapter, topic, kind):
+    h = adapter.session = HistoryHospital()
+    bundle = adapter.fetch_rounds(PATIENT, topic=topic, months=60)
+    assert len(bundle.records_of("report")) == 5
+    assert all(q["report"][0].startswith(kind) for a, q in h.calls if "report" in q)
+    assert not any(a in {"findOpd", "findTpr", "findAdm", "findResd"} for a, q in h.calls)
+    h.calls.clear()
+    final = [replace(r, status="final") for r in bundle.records]
+    adapter.fetch_rounds(PATIENT, topic=topic, months=60, existing=final)
+    assert not any("report" in q for a, q in h.calls)
+
+
+@pytest.mark.parametrize(
+    "change", [{"name": "合成乙"}, {"histno": "91111111"}, {"case_no": "DIFF123"}]
+)
+def test_chart_rounds_keep_identity_guards(adapter, change):
+    adapter.session.patients = [replace(PATIENT, bed="11", **change)]
+    with pytest.raises(IncompleteFetchError):
+        adapter.fetch_rounds(PATIENT)
+    assert [a for a, q in adapter.session.calls] == ["findPatient"]
+
+
+@pytest.mark.parametrize(
+    "topic,action", [("progress", "findPrg"), ("admission", "findAdm"), ("medication", "findUd")]
+)
+def test_linked_notes_preserve_historical_scope_and_exclude_unverified_links(
+    adapter, topic, action
+):
+    from types import SimpleNamespace
+
+    original = adapter._get
+    reads = []
+
+    def get(url):
+        q = parse_qs(urlparse(url).query)
+        name = q["action"][0]
+        if name == action:
+            good_case = PATIENT.case_no if topic == "progress" else "OLDER0001"
+            today = datetime.now(EMR_TIMEZONE).date()
+            links = [
+                f"?action={action}Detail&histno={PATIENT.histno}&caseno={good_case}",
+                f"?action={action}Detail&histno={PATIENT.histno}&caseno={good_case}&save=yes",
+                f"?action={action}Detail&histno={PATIENT.histno}&caseno={good_case}&patientid=99999999",
+            ]
+            html = "".join(f'<a title="admnote" href="{link}">{today}</a>' for link in links)
+            return SimpleNamespace(text=html, url=url)
+        if name == action + "Detail":
+            reads.append(q)
+            return SimpleNamespace(
+                text='<pre>prior text</pre><table id="udorder"><tr><td>prior drug</td></tr></table>',
+                url=url,
+            )
+        return original(url)
+
+    adapter._get = get
+    result = adapter.fetch_rounds(PATIENT, topic=topic, months=12)
+    assert len(reads) == len(result.records) == 1
+    assert result.records[0].source_type == "history_" + topic
+    assert result.patient.case_no == PATIENT.case_no
+    assert not result.records_of("medication", "admission_note", "progress_note")

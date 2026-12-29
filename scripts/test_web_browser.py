@@ -196,9 +196,14 @@ def main():
             print("PASS preview/send, Chinese Markdown headings/bold/table, hidden citations, no executable HTML or external requests")
 
             click('[data-tab="emergency"]')
+            click("#emergency-call")
+            click("#emergency-event-only")
             fill("#emergency-question", "合成情境：突然喘，需要哪些資料？")
             click("#emergency-prepare")
             until("document.querySelector('#preview-dialog').open", "Emergency preview did not open")
+            event = js("return document.querySelector('#preview-clinical').textContent")
+            assert "只給 call script" in event and "突然喘" in event and "ceftriaxone" not in event.lower()
+            assert "No patient context supplied." in event
             click("#confirm-review")
             click("#preview-send")
             until("document.querySelector('#emergency-answer table')", "Emergency answer missing")
@@ -210,6 +215,8 @@ def main():
             web.call("POST", session + "/alert/accept", {})
             until("document.querySelector('#emergency-question').value === ''", "Patient switch did not clear question")
             assert js("return document.querySelector('#rounding-data').value") == ""
+            assert js("return document.querySelector('#emergency-brief').getAttribute('aria-pressed')") == "true"
+            assert not js("return document.querySelector('#emergency-event-only').checked")
             assert js("return document.querySelector('#rounding-answer').textContent.includes('CRP 下降')") is False
             assert js("return document.querySelector('#emergency-answer').textContent.includes('CRP 下降')") is False
             print("PASS separate emergency workspace and clearing both workspaces on patient switch")

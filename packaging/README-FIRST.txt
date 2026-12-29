@@ -1,4 +1,4 @@
-WardLens Portable v0.12.0
+WardLens Portable v0.13.0
 ========================
 
 免安裝；主介面不用 Node、pip、管理員權限或 WebDriver。
@@ -42,7 +42,7 @@ WardLens Portable v0.12.0
 - Start-WardLens.bat 可保留啟動訊息；使用時不要提早關閉命令視窗。
 
 升級與資料
-- 關閉舊版、另解壓縮新資料夾，確認版本為 0.12.0。
+- 關閉舊版、另解壓縮新資料夾，確認版本為 0.13.0。
   既有 key／自訂模型／prompt 保留；新版內建 prompt 不會覆蓋自訂內容。
 - 單床回溯預設一年，可選 1／3／6／12／24 個月，更改後重新載入。
   網頁可另選院內選單有提供的年份。請看涵蓋警告和擷取時間。
@@ -62,3 +62,8 @@ WardLens Portable v0.12.0
 
 WardLens.exe 是未簽章的專案啟動器；官方 Python runtime 保有 PSF 簽章。
 更多操作見 docs/LOCAL_UI.md、docs/AI_AND_TRENDS.md 與 docs/BROWSER_TEST.md。
+
+急症處置
+立即危險先叫支援，勿等待 AI。展開 SBAR 照念稿不需登入或 API。
+輸入目前病況，可勾「只送本次病況」。預設極簡，也可選完整、醫囑草稿或電話報告。
+核對預覽、藥名、否定詞、數字與單位。未內建院內 protocol，不會自動下單。

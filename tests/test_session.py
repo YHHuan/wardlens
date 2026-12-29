@@ -719,3 +719,39 @@ def test_sheet_label_and_ai_review_are_local_and_snapshot_bound(session):
     session.action("load", {"epoch": session.epoch, "months": 1})
     finish(session)
     assert "中文輸出" not in export("ai_txt")
+
+
+def test_event_only_redacts_current_patient_excludes_history_and_invalidates_review(session):
+    choose_demo(session)
+    session.action("load", {"epoch": session.epoch, "months": 3})
+    finish(session)
+    previous = "Previous private context"
+    question = "測試甲 突然喘，還沒有給藥"
+    token = preview(session, "emergency", data=previous, question=question,
+                    event_only=True, emergency_mode="call")
+    prepared = session.previews["emergency"]["prepared"]
+    user = prepared.envelope().user
+    assert "只給 call script" in user and "還沒有給藥" in user
+    assert "測試甲" not in user and previous not in user and "資料截止" not in user
+    assert prepared.source_fetched_at is None
+    assert session.drafts["emergency"]["data"] == previous
+    session.action("load", {"epoch": session.epoch, "months": 3})
+    finish(session)
+    assert session.drafts["emergency"]["event_only"] is True
+    assert session.drafts["emergency"]["emergency_mode"] == "call"
+    token = preview(session, "emergency", data=previous, question=question)
+    draft(session, "emergency", data=previous, question=question, emergency_mode="orders")
+    with pytest.raises(UserError):
+        session.action("generate", token)
+    assert not session.ai.client.calls
+
+
+def test_emergency_scope_is_validated_and_available_without_chart(session):
+    with pytest.raises(UserError):
+        draft(session, emergency_mode="call")
+    with pytest.raises(UserError):
+        draft(session, "emergency", emergency_mode="unknown")
+    token = preview(session, "emergency", question="突然喘", emergency_mode="full", event_only=True)
+    session.action("generate", token)
+    finish(session)
+    assert "完整模式" in session.ai.client.calls[-1][1].user

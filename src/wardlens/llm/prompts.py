@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import html
+import re
 from dataclasses import dataclass, replace
 from importlib.resources import files
 
@@ -12,6 +13,36 @@ from wardlens.services.history import (
     coverage_summary,
     window_description,
 )
+
+EMERGENCY_MODES = {
+    "brief": "極簡模式",
+    "full": "完整模式",
+    "orders": "只給 orders",
+    "call": "只給 call script",
+}
+# Only recognize explicit commands at a boundary of the clinician's event.
+# Do not parse medical content, infer diagnoses or rewrite transcribed values.
+_EMERGENCY_COMMAND = re.compile(
+    r"(?:急症模式[，,。\s]*)?(極簡模式|完整模式|只給\s*orders?|只給\s*call\s*script|只給電話報告)",
+    re.I,
+)
+
+
+def emergency_request(event: str, mode: str) -> str:
+    if mode not in EMERGENCY_MODES:
+        raise ValueError("未知急症格式。")
+    text = event.strip(" \r\n\t。，,、.!！")
+    commands = list(_EMERGENCY_COMMAND.finditer(text))
+    for match in reversed(commands):
+        at_start = match.start() == 0
+        if at_start or (match.end() == len(text) and text[match.start()-1] in " \t\r\n，,。！!、？?"):
+            command = match[1].lower()
+            mode = ("orders" if "order" in command else "brief" if "極簡" in command
+                    else "full" if "完整" in command else "call")
+            break
+    if not _EMERGENCY_COMMAND.sub("", text).strip(" \t\n\r。，,、.!！") or text == "急症模式":
+        raise ValueError("請輸入目前病情。")
+    return EMERGENCY_MODES[mode]
 
 
 class PromptFormatError(ValueError):
@@ -95,6 +126,7 @@ class PromptBuilder:
         bundle: PatientBundle | None = None,
         question: str = "",
         emergency_text: str = "",
+        emergency_mode: str = "brief",
         context_text: str | None = None,
     ) -> PromptEnvelope:
         system = self.system_prompt(workflow)
@@ -111,8 +143,8 @@ class PromptBuilder:
             blocks.append(self._bundle_text(bundle))
         if workflow == "emergency":
             case_text = emergency_text.strip() or question.strip()
-            if not case_text:
-                raise ValueError("請輸入目前病情。")
+            mode = emergency_request(case_text, emergency_mode)
+            blocks.insert(0, f"【本次急症格式】{mode}")
             blocks.append(
                 "<current_event>\n" + self._escape_source(case_text) + "\n</current_event>"
             )

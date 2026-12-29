@@ -91,6 +91,7 @@ class WardLensApp:
         self.ai_result_status_var = tk.StringVar(value="")
 
         self.emergency_profile_var = tk.StringVar(value="emergency_fast")
+        self.emergency_format = tk.StringVar(value="brief")
         self.emergency_preview_status_var = tk.StringVar(value="按「送出 AI」會先引導檢查去識別資料。")
         self.emergency_mode_warning_var = tk.StringVar(value="急症第一輪建議 emergency_fast。")
 
@@ -384,6 +385,9 @@ class WardLensApp:
         )
         combo.pack(side=tk.LEFT)
         combo.bind("<<ComboboxSelected>>", lambda _event: self._emergency_profile_changed())
+        for value,label in (("brief","極簡"),("full","完整 0–8"),("orders","醫囑草稿"),("call","SBAR 電話")):
+            ttk.Radiobutton(controls, text=label, value=value, variable=self.emergency_format,
+                            command=self._invalidate_emergency_preview).pack(side=tk.LEFT,padx=5)
         ttk.Label(
             parent,
             textvariable=self.emergency_mode_warning_var,
@@ -552,6 +556,7 @@ class WardLensApp:
         self.selected_var.set("尚未選取病人")
         self._replace_text(self.overview_text, "病人資料已清除。")
         self.ai_workspace.clear()
+        self.emergency_format.set("brief")
         self.emergency_workspace.clear()
         self.ai_preview_status_var.set("尚未確認送出資料")
         self.emergency_preview_status_var.set("尚未確認送出資料")
@@ -752,6 +757,7 @@ class WardLensApp:
             "emergency",
             bundle=self.emergency_workspace.bundle,
             emergency_text=event_text,
+            emergency_mode=self.emergency_format.get(),
             context_text=self.emergency_workspace.context(),
         )
         if self.emergency_prepared is None:

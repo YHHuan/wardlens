@@ -24,7 +24,7 @@ from wardlens.emr.field import HINTS, ContextError, FieldTrace, reason_for
 from wardlens.emr.vgh import VGHReadOnlyAdapter
 from wardlens.llm.oauth import OpenRouterOAuth
 from wardlens.llm.openrouter import OpenRouterError
-from wardlens.llm.prompts import PromptBuilder, PromptEnvelope
+from wardlens.llm.prompts import EMERGENCY_MODES, PromptBuilder, PromptEnvelope
 from wardlens.models import EMR_TIMEZONE, PatientBundle, PatientSummary
 from wardlens.security import personal
 from wardlens.security.deidentify import DataLeakRisk, clean_clinical_headers
@@ -75,6 +75,7 @@ def _empty_answer() -> dict:
 
 def _empty_drafts() -> dict:
     return {name: {"data": "", "question": "", "workflow": name,
+                   "emergency_mode": "brief", "event_only": False,
                    "profile": "emergency_fast" if name == "emergency" else "fast", "revision": 0,
                    "privacy": {"automatic": False, "replacement_count": 0, "residual_count": 0}}
             for name in ("rounding", "emergency")}
@@ -779,6 +780,11 @@ class ClinicalSession:
         if name == "rounding":
             self._extra_in_draft = bool(self._last_extra)
         draft.update(self._redact_inputs(data, draft["question"] if mode == "extra" else ""))
+        if name == "emergency":
+            # Continuing explicitly uses the visible prior-turn excerpts.
+            draft["event_only"] = False
+            if mode == "reset":
+                draft["emergency_mode"] = "brief"
         if name == "rounding" and mode != "reset":
             draft["workflow"] = "qa"
         draft["revision"] += 1
@@ -847,6 +853,12 @@ class ClinicalSession:
         candidate = {"data": _text(body, "data"), "question": _text(body, "question", 20000),
                      "workflow": _text(body, "workflow", 30), "profile": _text(body, "profile", 60),
                      "revision": revision}
+        candidate["emergency_mode"] = _text(body, "emergency_mode", 12, default="brief")
+        candidate["event_only"] = _boolean(body, "event_only") if "event_only" in body else False
+        if candidate["emergency_mode"] not in EMERGENCY_MODES or (
+            name != "emergency" and (candidate["event_only"] or candidate["emergency_mode"] != "brief")
+        ):
+            raise UserError("急症格式或資料範圍不符。")
         if candidate["profile"] not in DEFAULT_PROFILES or candidate["workflow"] not in (
             {"emergency"} if name == "emergency" else {"rounding", "admission", "qa"}):
             raise UserError("模型路由或工作類型不符。")
@@ -906,7 +918,7 @@ class ClinicalSession:
 
     def _prepare(self, name: str, envelope: PromptEnvelope) -> dict:
         draft = self.drafts[name]
-        stamp = self.current_bundle.fetched_at if self.current_bundle else None
+        stamp = self.current_bundle.fetched_at if self.current_bundle and not draft["event_only"] else None
         self._invalidate(name)
         try:
             prepared = self.ai.prepare_reviewed(envelope.canonical(), workflow=draft["workflow"],
@@ -949,7 +961,8 @@ class ClinicalSession:
         draft = self.drafts[name]
         try:
             envelope = self.ai.builder.build(draft["workflow"], bundle=self.current_bundle,
-                context_text=draft["data"], question=draft["question"], emergency_text=draft["question"])
+                context_text="" if draft["event_only"] else draft["data"], question=draft["question"],
+                emergency_text=draft["question"], emergency_mode=draft["emergency_mode"])
         except ValueError as exc:
             raise UserError("請先填寫問題或目前病況。") from exc
         return self._prepare(name, envelope)
@@ -983,7 +996,7 @@ class ClinicalSession:
         self.ai.guard.verify(preview,envelope.canonical(),self.current_patient)
         self._invalidate(name)
         return self._store_preview(name,PreparedRequest(preview,self.drafts[name]["workflow"],
-            self.current_bundle.fetched_at if self.current_bundle else None))
+            self.current_bundle.fetched_at if self.current_bundle and not self.drafts[name]["event_only"] else None))
 
     def _checked_preview(self, body: dict) -> tuple[str, dict]:
         name = self._workspace(body)

@@ -169,3 +169,28 @@ def test_metadata_and_escaped_text_are_inside_total_context_bound():
         assert "SRC-001" in context and "SRC-1700" in context
     prompt = builder._bundle_text(bundle)
     assert prompt.count("<clinical_source ") == prompt.count("</clinical_source>")
+
+
+@pytest.mark.parametrize(("event", "mode", "expected"), [
+    ("突然喘，不要只給 orders", "full", "完整模式"),
+    ("喘，尚未給藥", "brief", "極簡模式"),
+    ("突然低血壓", "full", "完整模式"),
+    ("血小板聽不清楚", "orders", "只給 orders"),
+    ("喘，血氧待測", "call", "只給 call script"),
+    ("急症模式，只給 orders，突然喘", "brief", "只給 orders"),
+    ("沒有吐血。只給 call script。", "full", "只給 call script"),
+    ("極簡模式，血壓還沒重測", "orders", "極簡模式"),
+])
+def test_acute_formats_preserve_dictated_event(event, mode, expected):
+    envelope = PromptBuilder().build("emergency", emergency_text=event, emergency_mode=mode,
+                                     context_text="舊資料，只給電話報告")
+    assert envelope.user.startswith("【本次急症格式】" + expected)
+    assert event in envelope.user
+    for phrase in ("聽寫待核", "立即叫支援", "停止條件", "SBAR", "最多五個", "心跳停止"):
+        assert phrase in envelope.system
+
+
+@pytest.mark.parametrize("event", ["", "急症模式。", "只給 orders", "急症模式，極簡模式。"])
+def test_no_case_from_format_command_alone(event):
+    with pytest.raises(ValueError):
+        PromptBuilder().build("emergency", emergency_text=event, context_text="Historical note")

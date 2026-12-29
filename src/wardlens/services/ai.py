@@ -45,6 +45,7 @@ class AIWorkflowService:
         bundle: PatientBundle | None = None,
         question: str = "",
         emergency_text: str = "",
+        emergency_mode: str = "brief",
         context_text: str | None = None,
     ) -> PreparedRequest:
         raw = self.builder.build(
@@ -52,6 +53,7 @@ class AIWorkflowService:
             bundle=bundle,
             question=question,
             emergency_text=emergency_text,
+            emergency_mode=emergency_mode,
             context_text=context_text,
         ).canonical()
         patient: PatientSummary | None = bundle.patient if bundle is not None else None
